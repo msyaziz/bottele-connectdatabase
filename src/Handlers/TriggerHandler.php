@@ -46,8 +46,8 @@ final class TriggerHandler
 
         Telegram::send($chatId, 'Pilih trigger pada tabel pengadaan yang ingin dijalankan:', [
             [['text' => 'Tambah Stok (Insert)', 'callback_data' => "g:{$sid}:tambah"]],
-            [['text' => 'Ubah Stok Pengadaan (Update)', 'callback_data' => "g:{$sid}:ubah"]],
-            [['text' => 'Kurangi Stok Pengadaan (Delete)', 'callback_data' => "g:{$sid}:kurangi"]],
+            [['text' => 'Ubah Stok (Update)', 'callback_data' => "g:{$sid}:ubah"]],
+            [['text' => 'Kurangi Stok (Delete)', 'callback_data' => "g:{$sid}:kurangi"]],
         ]);
     }
 
@@ -178,10 +178,12 @@ final class TriggerHandler
             }
             $state['data']['buku_judul'] = (string) $buku['judul'];
             $state['data']['stok_saat_ini'] = (int) $buku['stok_tersedia'];
+            $state['data']['stok_total_saat_ini'] = (int) $buku['stok_total'];
             $prefix = self::buildCard('✅ Buku ditemukan:', [
                 ['ID', (string) $val],
                 ['Judul', (string) $buku['judul']],
                 ['Stok tersedia', (string) $buku['stok_tersedia']],
+                ['Stok total', (string) $buku['stok_total']],
             ]);
         }
 
@@ -201,21 +203,30 @@ final class TriggerHandler
         StateStore::put($userId, $state);
 
         $p = $state['data']['params'];
-        $stokSekarang = (int) ($state['data']['stok_saat_ini'] ?? 0);
-        $stokPerkiraan = $stokSekarang + (int) $p['jumlah'];
-        $delta = Formatter::delta($stokSekarang, $stokPerkiraan);
+        $jumlah = (int) $p['jumlah'];
+        $stokAvail = (int) ($state['data']['stok_saat_ini'] ?? 0);
+        $stokTotal = (int) ($state['data']['stok_total_saat_ini'] ?? 0);
+        $stokAvailEst = $stokAvail + $jumlah;
+        $stokTotalEst = $stokTotal + $jumlah;
+        $delta = Formatter::delta($stokAvail, $stokAvailEst);
+        $perkiraanTotal = Formatter::rupiah((float) $p['harga_beli'] * $jumlah);
 
-        $summary = self::buildCard(
-            'Konfirmasi Eksekusi Trigger:',
+        $summary = self::buildSections(
+            "Konfirmasi Eksekusi Trigger:\n\nTrigger: " . self::TRIGGERS['tambah']['name'] . ' (' . self::TRIGGERS['tambah']['event'] . ')',
             [
-                ['Trigger', self::TRIGGERS['tambah']['name'] . ' (' . self::TRIGGERS['tambah']['event'] . ')'],
-                ['Pemasok', "#{$p['id_pemasok']} " . ($state['data']['pemasok_nama'] ?? '')],
-                ['Buku', "#{$p['id_buku']} " . ($state['data']['buku_judul'] ?? '')],
-                ['Jumlah', "{$p['jumlah']} eks"],
-                ['Harga beli', Formatter::rupiah($p['harga_beli'])],
-                ['Perkiraan stok tersedia', "$stokSekarang → $stokPerkiraan ($delta)"],
+                'Data yang Anda isi' => [
+                    ['ID Pemasok', "#{$p['id_pemasok']} " . ($state['data']['pemasok_nama'] ?? '')],
+                    ['ID Buku', "#{$p['id_buku']} " . ($state['data']['buku_judul'] ?? '')],
+                    ['Jumlah', "$jumlah eks"],
+                    ['Harga beli', Formatter::rupiah($p['harga_beli']) . " (total: $perkiraanTotal)"],
+                ],
+                'Tabel yang akan terpengaruh' => [
+                    ['pengadaan', '1 baris pengadaan baru ditambahkan'],
+                    ["buku (#{$p['id_buku']} " . ($state['data']['buku_judul'] ?? '') . ')', "stok_tersedia $stokAvail → $stokAvailEst ($delta), stok_total $stokTotal → $stokTotalEst ($delta)"],
+                    ['mutasi_stok_buku', "1 baris mutasi baru dicatat (jenis: PENGADAAN, jumlah: $jumlah, stok: $stokAvail → $stokAvailEst)"],
+                ],
             ],
-            'Jalankan trigger sekarang?'
+            'Apakah Anda setuju untuk melanjutkan?'
         );
 
         self::sendConfirmation($chatId, (string) $state['sid'], $summary);
@@ -233,6 +244,7 @@ final class TriggerHandler
             try {
                 $pg = Repository::find('pengadaan', (int) $id);
                 $buku = $pg !== null ? Repository::find('buku', (int) $pg['id_buku']) : null;
+                $mutasi = $pg !== null ? Repository::findMutasiByPengadaan((int) $id) : null;
             } catch (PDOException $e) {
                 $msg = Router::handleDbError($e, 'trigger', 'pengadaan');
                 StateStore::clear($userId);
@@ -247,17 +259,22 @@ final class TriggerHandler
                 return;
             }
 
-            $stokSekarang = (int) ($buku['stok_tersedia'] ?? 0);
+            $stokAvail = (int) ($buku['stok_tersedia'] ?? 0);
+            $stokTotal = (int) ($buku['stok_total'] ?? 0);
             $state['id'] = (int) $id;
             $state['field'] = 'jumlah';
             $state['data']['old_pengadaan'] = $pg;
-            $state['data']['stok_saat_ini'] = $stokSekarang;
+            $state['data']['stok_saat_ini'] = $stokAvail;
+            $state['data']['stok_total_saat_ini'] = $stokTotal;
+            $state['data']['mutasi_id'] = $mutasi !== null ? (int) $mutasi['id_mutasi'] : null;
+            $state['data']['mutasi_stok_sebelum'] = $mutasi !== null ? (int) $mutasi['stok_sebelum'] : null;
             StateStore::put($userId, $state);
 
             $prefix = self::buildCard("✅ Pengadaan #$id ditemukan:", [
                 ['Buku', "#{$pg['id_buku']} " . ($pg['judul_buku'] ?? '')],
                 ['Jumlah saat ini', "{$pg['jumlah']} eks"],
-                ['Stok tersedia', (string) $stokSekarang],
+                ['Stok tersedia', (string) $stokAvail],
+                ['Stok total', (string) $stokTotal],
             ]);
             self::promptParam($chatId, 'ubah', 'jumlah', $prefix);
             return;
@@ -273,7 +290,8 @@ final class TriggerHandler
 
             $old = $state['data']['old_pengadaan'] ?? [];
             $oldJumlah = (int) ($old['jumlah'] ?? 0);
-            if ((int) $val === $oldJumlah) {
+            $newJumlah = (int) $val;
+            if ($newJumlah === $oldJumlah) {
                 self::promptParam(
                     $chatId,
                     'ubah',
@@ -285,24 +303,39 @@ final class TriggerHandler
 
             $state['step'] = 'confirm_exec';
             $state['field'] = null;
-            $state['data']['params']['jumlah'] = (int) $val;
+            $state['data']['params']['jumlah'] = $newJumlah;
             StateStore::put($userId, $state);
 
-            $stokSekarang = (int) ($state['data']['stok_saat_ini'] ?? 0);
-            $stokPerkiraan = $stokSekarang + ((int) $val - $oldJumlah);
-            $jumlahDelta = Formatter::delta($oldJumlah, (int) $val);
-            $stokDelta = Formatter::delta($stokSekarang, $stokPerkiraan);
+            $selisih = $newJumlah - $oldJumlah;
+            $stokAvail = (int) ($state['data']['stok_saat_ini'] ?? 0);
+            $stokTotal = (int) ($state['data']['stok_total_saat_ini'] ?? 0);
+            $stokAvailEst = $stokAvail + $selisih;
+            $stokTotalEst = $stokTotal + $selisih;
+            $jumlahDelta = Formatter::delta($oldJumlah, $newJumlah);
+            $stokDelta = Formatter::delta($stokAvail, $stokAvailEst);
 
-            $summary = self::buildCard(
-                'Konfirmasi Eksekusi Trigger:',
+            $mutasiId = $state['data']['mutasi_id'] ?? null;
+            $mutasiLabel = $mutasiId !== null ? "mutasi_stok_buku (#$mutasiId)" : 'mutasi_stok_buku';
+            $mutasiDesc = 'jumlah & stok_sesudah diperbarui oleh trigger';
+            if (isset($state['data']['mutasi_stok_sebelum']) && $state['data']['mutasi_stok_sebelum'] !== null) {
+                $mutasiSesudahEst = (int) $state['data']['mutasi_stok_sebelum'] + $newJumlah;
+                $mutasiDesc = "jumlah → $newJumlah eks, stok_sesudah → $mutasiSesudahEst";
+            }
+
+            $summary = self::buildSections(
+                "Konfirmasi Eksekusi Trigger:\n\nTrigger: " . self::TRIGGERS['ubah']['name'] . ' (' . self::TRIGGERS['ubah']['event'] . ')',
                 [
-                    ['Trigger', self::TRIGGERS['ubah']['name'] . ' (' . self::TRIGGERS['ubah']['event'] . ')'],
-                    ['ID Pengadaan', "#{$state['id']}"],
-                    ['Buku', "#{$old['id_buku']} " . ($old['judul_buku'] ?? '')],
-                    ['Jumlah', "$oldJumlah → $val ($jumlahDelta eks)"],
-                    ['Perkiraan stok tersedia', "$stokSekarang → $stokPerkiraan ($stokDelta)"],
+                    'Data yang Anda isi' => [
+                        ['ID Pengadaan', "#{$state['id']}"],
+                        ['Jumlah baru', "$newJumlah eks (sebelumnya $oldJumlah eks, selisih $jumlahDelta eks)"],
+                    ],
+                    'Tabel yang akan terpengaruh' => [
+                        ['pengadaan', "baris #{$state['id']} diperbarui (jumlah $oldJumlah → $newJumlah)"],
+                        ["buku (#{$old['id_buku']} " . ($old['judul_buku'] ?? '') . ')', "stok_tersedia $stokAvail → $stokAvailEst ($stokDelta), stok_total $stokTotal → $stokTotalEst ($stokDelta)"],
+                        [$mutasiLabel, $mutasiDesc],
+                    ],
                 ],
-                'Jalankan trigger sekarang?'
+                'Apakah Anda setuju untuk melanjutkan?'
             );
 
             self::sendConfirmation($chatId, (string) $state['sid'], $summary);
@@ -320,6 +353,7 @@ final class TriggerHandler
         try {
             $pg = Repository::find('pengadaan', (int) $id);
             $buku = $pg !== null ? Repository::find('buku', (int) $pg['id_buku']) : null;
+            $mutasi = $pg !== null ? Repository::findMutasiByPengadaan((int) $id) : null;
         } catch (PDOException $e) {
             $msg = Router::handleDbError($e, 'trigger', 'pengadaan');
             StateStore::clear($userId);
@@ -334,28 +368,41 @@ final class TriggerHandler
             return;
         }
 
-        $stokSekarang = (int) ($buku['stok_tersedia'] ?? 0);
+        $stokAvail = (int) ($buku['stok_tersedia'] ?? 0);
+        $stokTotal = (int) ($buku['stok_total'] ?? 0);
+        $mutasiId = $mutasi !== null ? (int) $mutasi['id_mutasi'] : null;
+
         $state['id'] = (int) $id;
         $state['step'] = 'confirm_exec';
         $state['field'] = null;
         $state['data']['old_pengadaan'] = $pg;
-        $state['data']['stok_saat_ini'] = $stokSekarang;
+        $state['data']['stok_saat_ini'] = $stokAvail;
+        $state['data']['stok_total_saat_ini'] = $stokTotal;
+        $state['data']['mutasi_id'] = $mutasiId;
         StateStore::put($userId, $state);
 
-        $stokPerkiraan = $stokSekarang - (int) $pg['jumlah'];
-        $stokDelta = Formatter::delta($stokSekarang, $stokPerkiraan);
+        $jumlah = (int) $pg['jumlah'];
+        $stokAvailEst = $stokAvail - $jumlah;
+        $stokTotalEst = $stokTotal - $jumlah;
+        $stokDelta = Formatter::delta($stokAvail, $stokAvailEst);
+        $mutasiLabel = $mutasiId !== null ? "mutasi_stok_buku (#$mutasiId)" : 'mutasi_stok_buku';
 
-        $summary = self::buildCard(
-            'Konfirmasi Eksekusi Trigger:',
+        $summary = self::buildSections(
+            "Konfirmasi Eksekusi Trigger:\n\nTrigger: " . self::TRIGGERS['kurangi']['name'] . ' (' . self::TRIGGERS['kurangi']['event'] . ')',
             [
-                ['Trigger', self::TRIGGERS['kurangi']['name'] . ' (' . self::TRIGGERS['kurangi']['event'] . ')'],
-                ['ID Pengadaan', "#$id"],
-                ['Pemasok', "#{$pg['id_pemasok']} " . ($pg['nama_pemasok'] ?? '')],
-                ['Buku', "#{$pg['id_buku']} " . ($pg['judul_buku'] ?? '')],
-                ['Jumlah', "{$pg['jumlah']} eks"],
-                ['Perkiraan stok tersedia', "$stokSekarang → $stokPerkiraan ($stokDelta)"],
+                'Data yang Anda isi' => [
+                    ['ID Pengadaan', "#$id"],
+                    ['Pemasok', "#{$pg['id_pemasok']} " . ($pg['nama_pemasok'] ?? '')],
+                    ['Buku', "#{$pg['id_buku']} " . ($pg['judul_buku'] ?? '')],
+                    ['Jumlah pengadaan', "$jumlah eks"],
+                ],
+                'Tabel yang akan terpengaruh' => [
+                    ['pengadaan', "baris #$id dihapus"],
+                    ["buku (#{$pg['id_buku']} " . ($pg['judul_buku'] ?? '') . ')', "stok_tersedia $stokAvail → $stokAvailEst ($stokDelta), stok_total $stokTotal → $stokTotalEst ($stokDelta)"],
+                    [$mutasiLabel, 'baris mutasi pengadaan terkait ikut dihapus oleh trigger'],
+                ],
             ],
-            "⚠️ Data pengadaan #$id akan dihapus agar trigger berjalan.\nJalankan trigger sekarang?"
+            "⚠️ Data pengadaan #$id akan dihapus agar trigger berjalan.\nApakah Anda setuju untuk melanjutkan?"
         );
 
         self::sendConfirmation($chatId, (string) $state['sid'], $summary);
@@ -384,6 +431,7 @@ final class TriggerHandler
                     throw new RuntimeException('Buku tidak ditemukan saat menjalankan trigger');
                 }
                 $newId = Repository::insert('pengadaan', $params);
+                $pgAfter = Repository::find('pengadaan', $newId);
                 $bookAfter = Repository::lockBookStock($bookId);
                 $mutasi = Repository::findMutasiByPengadaan($newId);
                 Repository::commit();
@@ -405,20 +453,28 @@ final class TriggerHandler
                 $sAvailAfter = (int) ($bookAfter['stok_tersedia'] ?? $sAvailBefore);
                 $sTotalBefore = (int) $bookBefore['stok_total'];
                 $sTotalAfter = (int) ($bookAfter['stok_total'] ?? $sTotalBefore);
+                $deltaAvail = Formatter::delta($sAvailBefore, $sAvailAfter);
+                $deltaTotal = Formatter::delta($sTotalBefore, $sTotalAfter);
 
+                $totalHarga = $pgAfter !== null && isset($pgAfter['total'])
+                    ? Formatter::rupiah($pgAfter['total'])
+                    : Formatter::rupiah((float) $params['harga_beli'] * (int) $params['jumlah']);
+
+                $mutasiLabel = $mutasi !== null ? "mutasi_stok_buku (#{$mutasi['id_mutasi']})" : 'mutasi_stok_buku';
                 $mutasiInfo = $mutasi !== null
-                    ? "#{$mutasi['id_mutasi']} ({$mutasi['jenis']})"
-                    : 'Tercatat oleh trigger';
+                    ? "baris baru dicatat (jenis: {$mutasi['jenis']}, jumlah: {$mutasi['jumlah']}, stok: {$mutasi['stok_sebelum']} → {$mutasi['stok_sesudah']})"
+                    : 'tercatat oleh trigger';
 
-                Telegram::send($chatId, self::buildCard("✅ Trigger $triggerName berhasil dijalankan.", [
-                    ['Aksi', "INSERT pengadaan #$newId"],
-                    ['Pemasok', "#{$params['id_pemasok']} " . ($state['data']['pemasok_nama'] ?? '')],
-                    ['Buku', "#$bookId {$bookBefore['judul']}"],
-                    ['Jumlah masuk', "{$params['jumlah']} eks (" . Formatter::rupiah($params['harga_beli']) . ')'],
-                    ['Stok tersedia', "$sAvailBefore → $sAvailAfter (" . Formatter::delta($sAvailBefore, $sAvailAfter) . ')'],
-                    ['Stok total', "$sTotalBefore → $sTotalAfter (" . Formatter::delta($sTotalBefore, $sTotalAfter) . ')'],
-                    ['Mutasi stok', $mutasiInfo],
-                ]));
+                Telegram::send($chatId, self::buildSections(
+                    "✅ Feedback Trigger $triggerName:",
+                    [
+                        'Hasil perubahan per tabel' => [
+                            ['pengadaan', "#$newId ditambahkan (pemasok #{$params['id_pemasok']}, jumlah {$params['jumlah']} eks, total $totalHarga)"],
+                            ["buku (#$bookId {$bookBefore['judul']})", "stok_tersedia $sAvailBefore → $sAvailAfter ($deltaAvail), stok_total $sTotalBefore → $sTotalAfter ($deltaTotal)"],
+                            [$mutasiLabel, $mutasiInfo],
+                        ],
+                    ]
+                ));
                 return;
             }
 
@@ -436,6 +492,7 @@ final class TriggerHandler
                 Repository::beginTransaction();
                 $bookBefore = Repository::lockBookStock($bookId);
                 Repository::update('pengadaan', $id, 'jumlah', $newJumlah);
+                $pgAfter = Repository::find('pengadaan', $id);
                 $bookAfter = Repository::lockBookStock($bookId);
                 $mutasi = Repository::findMutasiByPengadaan($id);
                 Repository::commit();
@@ -458,19 +515,29 @@ final class TriggerHandler
                 $sAvailAfter = (int) ($bookAfter['stok_tersedia'] ?? $sAvailBefore);
                 $sTotalBefore = (int) $bookBefore['stok_total'];
                 $sTotalAfter = (int) ($bookAfter['stok_total'] ?? $sTotalBefore);
+                $deltaAvail = Formatter::delta($sAvailBefore, $sAvailAfter);
+                $deltaTotal = Formatter::delta($sTotalBefore, $sTotalAfter);
 
+                $totalInfo = '';
+                if (isset($old['total'], $pgAfter['total'])) {
+                    $totalInfo = ', total ' . Formatter::rupiah($old['total']) . ' → ' . Formatter::rupiah($pgAfter['total']);
+                }
+
+                $mutasiLabel = $mutasi !== null ? "mutasi_stok_buku (#{$mutasi['id_mutasi']})" : 'mutasi_stok_buku';
                 $mutasiInfo = $mutasi !== null
-                    ? "#{$mutasi['id_mutasi']} diperbarui (jumlah: {$mutasi['jumlah']}, stok sesudah: {$mutasi['stok_sesudah']})"
-                    : 'Diperbarui oleh trigger';
+                    ? "diperbarui (jumlah: {$mutasi['jumlah']}, stok_sebelum: {$mutasi['stok_sebelum']}, stok_sesudah: {$mutasi['stok_sesudah']})"
+                    : 'diperbarui oleh trigger';
 
-                Telegram::send($chatId, self::buildCard("✅ Trigger $triggerName berhasil dijalankan.", [
-                    ['Aksi', "UPDATE pengadaan #$id"],
-                    ['Buku', "#$bookId " . ($old['judul_buku'] ?? '')],
-                    ['Jumlah', "$oldJumlah → $newJumlah (" . Formatter::delta($oldJumlah, $newJumlah) . ' eks)'],
-                    ['Stok tersedia', "$sAvailBefore → $sAvailAfter (" . Formatter::delta($sAvailBefore, $sAvailAfter) . ')'],
-                    ['Stok total', "$sTotalBefore → $sTotalAfter (" . Formatter::delta($sTotalBefore, $sTotalAfter) . ')'],
-                    ['Mutasi stok', $mutasiInfo],
-                ]));
+                Telegram::send($chatId, self::buildSections(
+                    "✅ Feedback Trigger $triggerName:",
+                    [
+                        'Hasil perubahan per tabel' => [
+                            ['pengadaan', "#$id diubah (jumlah $oldJumlah → $newJumlah (" . Formatter::delta($oldJumlah, $newJumlah) . " eks)$totalInfo)"],
+                            ["buku (#$bookId " . ($old['judul_buku'] ?? '') . ')', "stok_tersedia $sAvailBefore → $sAvailAfter ($deltaAvail), stok_total $sTotalBefore → $sTotalAfter ($deltaTotal)"],
+                            [$mutasiLabel, $mutasiInfo],
+                        ],
+                    ]
+                ));
                 return;
             }
 
@@ -508,19 +575,24 @@ final class TriggerHandler
             $sAvailAfter = (int) ($bookAfter['stok_tersedia'] ?? $sAvailBefore);
             $sTotalBefore = (int) $bookBefore['stok_total'];
             $sTotalAfter = (int) ($bookAfter['stok_total'] ?? $sTotalBefore);
+            $deltaAvail = Formatter::delta($sAvailBefore, $sAvailAfter);
+            $deltaTotal = Formatter::delta($sTotalBefore, $sTotalAfter);
 
+            $mutasiLabel = $mutasiBefore !== null ? "mutasi_stok_buku (#{$mutasiBefore['id_mutasi']})" : 'mutasi_stok_buku';
             $mutasiInfo = $mutasiBefore !== null
-                ? "#{$mutasiBefore['id_mutasi']} ikut terhapus oleh trigger"
-                : 'Mutasi terkait ikut terhapus oleh trigger';
+                ? 'baris mutasi pengadaan ikut dihapus oleh trigger'
+                : 'mutasi terkait ikut dihapus oleh trigger';
 
-            Telegram::send($chatId, self::buildCard("✅ Trigger $triggerName berhasil dijalankan.", [
-                ['Aksi', "DELETE pengadaan #$id"],
-                ['Buku', "#$bookId " . ($old['judul_buku'] ?? '')],
-                ['Jumlah dikurangi', "{$old['jumlah']} eks"],
-                ['Stok tersedia', "$sAvailBefore → $sAvailAfter (" . Formatter::delta($sAvailBefore, $sAvailAfter) . ')'],
-                ['Stok total', "$sTotalBefore → $sTotalAfter (" . Formatter::delta($sTotalBefore, $sTotalAfter) . ')'],
-                ['Mutasi stok', $mutasiInfo],
-            ]));
+            Telegram::send($chatId, self::buildSections(
+                "✅ Feedback Trigger $triggerName:",
+                [
+                    'Hasil perubahan per tabel' => [
+                        ['pengadaan', "#$id dihapus (jumlah {$old['jumlah']} eks)"],
+                        ["buku (#$bookId " . ($old['judul_buku'] ?? '') . ')', "stok_tersedia $sAvailBefore → $sAvailAfter ($deltaAvail), stok_total $sTotalBefore → $sTotalAfter ($deltaTotal)"],
+                        [$mutasiLabel, $mutasiInfo],
+                    ],
+                ]
+            ));
         } catch (PDOException $e) {
             Repository::rollBack();
             $errMsg = Router::handleDbError($e, 'trigger', 'pengadaan');
@@ -572,7 +644,7 @@ final class TriggerHandler
     private static function sendConfirmation(int $chatId, string $sid, string $text): void
     {
         Telegram::send($chatId, $text, [[
-            ['text' => '✅ Jalankan Trigger', 'callback_data' => "c:{$sid}:yes"],
+            ['text' => '✅ Setuju & Lanjutkan', 'callback_data' => "c:{$sid}:yes"],
             ['text' => '❌ Batal', 'callback_data' => "c:{$sid}:no"],
         ]]);
     }
@@ -597,5 +669,27 @@ final class TriggerHandler
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * @param array<string, list<array{0: string, 1: string}>> $sections
+     */
+    private static function buildSections(string $header, array $sections, ?string $footer = null): string
+    {
+        $blocks = [$header];
+
+        foreach ($sections as $sectionTitle => $rows) {
+            $lines = ["$sectionTitle:"];
+            foreach ($rows as [$label, $value]) {
+                $lines[] = "• $label: $value";
+            }
+            $blocks[] = implode("\n", $lines);
+        }
+
+        if ($footer !== null && $footer !== '') {
+            $blocks[] = $footer;
+        }
+
+        return implode("\n\n", $blocks);
     }
 }

@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Host: localhost
--- Generation Time: Dec 01, 2026 at 08:50 PM
+-- Generation Time: Dec 11, 2026 at 02:46 PM
 -- Server version: 10.11.16-MariaDB-log
 -- PHP Version: 8.4.26
 
@@ -25,12 +25,12 @@ DELIMITER $$
 --
 -- Procedures
 --
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_kembalikan_buku` (IN `p_id_peminjaman` BIGINT UNSIGNED)   BEGIN
-    DECLARE v_id_buku BIGINT UNSIGNED DEFAULT NULL;
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_kembalikan_buku` (IN `p_id_peminjaman` BIGINT)   BEGIN
+    DECLARE v_id_buku BIGINT DEFAULT NULL;
     DECLARE v_status VARCHAR(15) DEFAULT NULL;
     DECLARE v_jatuh_tempo DATETIME;
     DECLARE v_stok_awal INT DEFAULT NULL;
-    DECLARE v_sekarang DATETIME;
+    DECLARE v_sekarang DATETIME DEFAULT CURRENT_TIMESTAMP;
     DECLARE v_hari_terlambat INT DEFAULT 0;
     DECLARE v_tarif_denda DECIMAL(15,2) DEFAULT 1000.00;
     DECLARE v_denda DECIMAL(15,2) DEFAULT 0.00;
@@ -44,16 +44,11 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_kembalikan_buku` (IN `p_id_pemin
     START TRANSACTION;
 
     -- Kunci baris peminjaman lebih dulu.
-    BEGIN
-        DECLARE CONTINUE HANDLER FOR NOT FOUND
-            SET v_id_buku = NULL;
-
-        SELECT id_buku, status, tanggal_jatuh_tempo
-        INTO v_id_buku, v_status, v_jatuh_tempo
-        FROM peminjaman
-        WHERE id_peminjaman = p_id_peminjaman
-        FOR UPDATE;
-    END;
+    SELECT id_buku, status, tanggal_jatuh_tempo
+    INTO v_id_buku, v_status, v_jatuh_tempo
+    FROM peminjaman
+    WHERE id_peminjaman = p_id_peminjaman
+    FOR UPDATE;
 
     IF v_id_buku IS NULL THEN
         SIGNAL SQLSTATE '45000'
@@ -66,16 +61,12 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_kembalikan_buku` (IN `p_id_pemin
     END IF;
 
     -- Kunci stok buku.
-    SELECT stok_tersedia
-    INTO v_stok_awal
+    SELECT stok_tersedia INTO v_stok_awal
     FROM buku
     WHERE id_buku = v_id_buku
     FOR UPDATE;
 
-    SET v_sekarang = NOW();
-    SET v_hari_terlambat = GREATEST(
-        DATEDIFF(DATE(v_sekarang), DATE(v_jatuh_tempo)), 0
-    );
+    SET v_hari_terlambat = GREATEST(0, DATEDIFF(DATE(v_sekarang), DATE(v_jatuh_tempo)));
     SET v_denda = v_hari_terlambat * v_tarif_denda;
 
     UPDATE peminjaman
@@ -107,13 +98,13 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_kembalikan_buku` (IN `p_id_pemin
         v_stok_awal + 1 AS stok_sesudah;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` BIGINT UNSIGNED, IN `p_id_buku` BIGINT UNSIGNED, IN `p_lama_hari` INT)   BEGIN
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` BIGINT, IN `p_id_buku` BIGINT, IN `p_lama_hari` INT)   BEGIN
     DECLARE v_status_anggota VARCHAR(10) DEFAULT NULL;
     DECLARE v_stok_awal INT DEFAULT NULL;
     DECLARE v_pinjaman_aktif INT DEFAULT 0;
     DECLARE v_maks_pinjam INT DEFAULT 3;
-    DECLARE v_id_peminjaman BIGINT UNSIGNED;
-    DECLARE v_sekarang DATETIME;
+    DECLARE v_id_peminjaman BIGINT;
+    DECLARE v_sekarang DATETIME DEFAULT CURRENT_TIMESTAMP;
     DECLARE v_jatuh_tempo DATETIME;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -129,18 +120,11 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` 
             SET MESSAGE_TEXT = 'Lama pinjam harus 1 sampai 30 hari';
     END IF;
 
-    -- Kunci baris anggota supaya pengecekan batas pinjam tidak balapan
-    -- (race condition) saat anggota yang sama meminjam bersamaan.
-    BEGIN
-        DECLARE CONTINUE HANDLER FOR NOT FOUND
-            SET v_status_anggota = NULL;
-
-        SELECT status
-        INTO v_status_anggota
-        FROM anggota
-        WHERE id_anggota = p_id_anggota
-        FOR UPDATE;
-    END;
+    -- Kunci baris anggota agar pengecekan batas pinjam tidak race condition.
+    SELECT status INTO v_status_anggota
+    FROM anggota
+    WHERE id_anggota = p_id_anggota
+    FOR UPDATE;
 
     IF v_status_anggota IS NULL THEN
         SIGNAL SQLSTATE '45000'
@@ -152,8 +136,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` 
             SET MESSAGE_TEXT = 'Anggota tidak aktif';
     END IF;
 
-    SELECT COUNT(*)
-    INTO v_pinjaman_aktif
+    SELECT COUNT(*) INTO v_pinjaman_aktif
     FROM peminjaman
     WHERE id_anggota = p_id_anggota
       AND status = 'DIPINJAM';
@@ -164,16 +147,10 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` 
     END IF;
 
     -- Baca sekaligus kunci stok buku.
-    BEGIN
-        DECLARE CONTINUE HANDLER FOR NOT FOUND
-            SET v_stok_awal = NULL;
-
-        SELECT stok_tersedia
-        INTO v_stok_awal
-        FROM buku
-        WHERE id_buku = p_id_buku
-        FOR UPDATE;
-    END;
+    SELECT stok_tersedia INTO v_stok_awal
+    FROM buku
+    WHERE id_buku = p_id_buku
+    FOR UPDATE;
 
     IF v_stok_awal IS NULL THEN
         SIGNAL SQLSTATE '45000'
@@ -185,7 +162,6 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` 
             SET MESSAGE_TEXT = 'Stok buku tidak tersedia';
     END IF;
 
-    SET v_sekarang = NOW();
     SET v_jatuh_tempo = DATE_ADD(v_sekarang, INTERVAL p_lama_hari DAY);
 
     INSERT INTO peminjaman (
@@ -219,11 +195,10 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_pinjam_buku` (IN `p_id_anggota` 
         v_stok_awal - 1 AS stok_sesudah;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tambah_stok_pengadaan` (IN `p_id_pemasok` BIGINT UNSIGNED, IN `p_id_buku` BIGINT UNSIGNED, IN `p_jumlah` INT, IN `p_harga_beli` DECIMAL(15,2))   BEGIN
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tambah_stok_pengadaan` (IN `p_id_pemasok` BIGINT, IN `p_id_buku` BIGINT, IN `p_jumlah` INT, IN `p_harga_beli` DECIMAL(15,2))   BEGIN
     DECLARE v_stok_awal INT DEFAULT NULL;
-    DECLARE v_id_pengadaan BIGINT UNSIGNED;
+    DECLARE v_id_pengadaan BIGINT;
 
-    -- Batalkan transaksi jika ada kesalahan.
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
         ROLLBACK;
@@ -249,17 +224,11 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tambah_stok_pengadaan` (IN `p_id
             SET MESSAGE_TEXT = 'Pemasok tidak ditemukan';
     END IF;
 
-    -- Baca sekaligus kunci baris buku.
-    BEGIN
-        DECLARE CONTINUE HANDLER FOR NOT FOUND
-            SET v_stok_awal = NULL;
-
-        SELECT stok_tersedia
-        INTO v_stok_awal
-        FROM buku
-        WHERE id_buku = p_id_buku
-        FOR UPDATE;
-    END;
+    -- Baca sekaligus kunci stok buku.
+    SELECT stok_tersedia INTO v_stok_awal
+    FROM buku
+    WHERE id_buku = p_id_buku
+    FOR UPDATE;
 
     IF v_stok_awal IS NULL THEN
         SIGNAL SQLSTATE '45000'
@@ -303,7 +272,7 @@ DELIMITER ;
 --
 
 CREATE TABLE `anggota` (
-  `id_anggota` bigint(20) UNSIGNED NOT NULL,
+  `id_anggota` bigint(20) NOT NULL,
   `nama_anggota` varchar(100) NOT NULL,
   `telepon` varchar(25) DEFAULT NULL,
   `alamat` varchar(255) DEFAULT NULL,
@@ -316,106 +285,108 @@ CREATE TABLE `anggota` (
 --
 
 INSERT INTO `anggota` (`id_anggota`, `nama_anggota`, `telepon`, `alamat`, `tanggal_daftar`, `status`) VALUES
-(1, 'Eko Saputra 001', '085413081613', 'Jl. Kenanga No. 110, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(2, 'Fitri Santoso 011', '086126987669', 'Jl. Garuda No. 26, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(3, 'Joko Hidayat 021', '085728981714', 'Jl. Kenanga No. 98, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(4, 'Andi Lestari 031', '089545674621', 'Jl. Melati No. 102, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(5, 'Andi Santoso 041', '080425205072', 'Jl. Sudirman No. 8, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(6, 'Dewi Permata 051', '089556318716', 'Jl. Melati No. 36, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(7, 'Hana Saputra 061', '084425803892', 'Jl. Sudirman No. 154, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(8, 'Fitri Utami 071', '089596884697', 'Jl. Cendana No. 19, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(9, 'Budi Permata 081', '085420977282', 'Jl. Diponegoro No. 35, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(10, 'Eko Saputra 091', '085394617873', 'Jl. Kenanga No. 83, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(11, 'Joko Santoso 002', '082354312830', 'Jl. Diponegoro No. 197, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(12, 'Fitri Lestari 012', '087794515339', 'Jl. Mawar No. 53, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(13, 'Joko Setiawan 022', '087702017182', 'Jl. Melati No. 10, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(14, 'Joko Hidayat 032', '084801081814', 'Jl. Garuda No. 33, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(15, 'Hana Kusuma 042', '082896395738', 'Jl. Anggrek No. 200, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(16, 'Dewi Lestari 052', '080540437382', 'Jl. Cendana No. 139, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(17, 'Gilang Setiawan 062', '088144860452', 'Jl. Kenanga No. 156, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(18, 'Eko Utami 072', '083307303873', 'Jl. Flamboyan No. 68, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(19, 'Eko Santoso 082', '080548835546', 'Jl. Garuda No. 146, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(20, 'Dewi Kusuma 092', '081887579208', 'Jl. Melati No. 176, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(21, 'Joko Wijaya 003', '088478267582', 'Jl. Kenanga No. 143, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(22, 'Joko Pratama 013', '087042562316', 'Jl. Kenanga No. 55, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(23, 'Indra Utami 023', '081445116979', 'Jl. Flamboyan No. 176, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(24, 'Dewi Utami 033', '086686149292', 'Jl. Mawar No. 120, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(25, 'Dewi Setiawan 043', '086814857103', 'Jl. Cendana No. 120, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(26, 'Budi Utami 053', '082882071903', 'Jl. Mawar No. 150, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(27, 'Fitri Utami 063', '081599198907', 'Jl. Flamboyan No. 178, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(28, 'Eko Lestari 073', '087487573481', 'Jl. Melati No. 16, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(29, 'Hana Lestari 083', '080327036977', 'Jl. Anggrek No. 127, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(30, 'Hana Wijaya 093', '086937314697', 'Jl. Kenanga No. 72, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(31, 'Fitri Pratama 004', '085790839908', 'Jl. Garuda No. 177, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(32, 'Fitri Saputra 014', '081369370558', 'Jl. Mawar No. 70, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(33, 'Dewi Setiawan 024', '088504997890', 'Jl. Kenanga No. 171, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(34, 'Fitri Kusuma 034', '084447204484', 'Jl. Anggrek No. 35, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(35, 'Dewi Kusuma 044', '081817919557', 'Jl. Melati No. 147, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(36, 'Citra Hidayat 054', '084507170547', 'Jl. Garuda No. 36, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(37, 'Dewi Wijaya 064', '087242661395', 'Jl. Cendana No. 153, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(38, 'Joko Utami 074', '086203611843', 'Jl. Diponegoro No. 7, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(39, 'Andi Wijaya 084', '088222327510', 'Jl. Melati No. 115, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(40, 'Fitri Pratama 094', '086459071213', 'Jl. Mawar No. 125, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(41, 'Andi Utami 005', '085190893956', 'Jl. Flamboyan No. 162, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(42, 'Gilang Santoso 015', '082751859959', 'Jl. Melati No. 58, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(43, 'Andi Setiawan 025', '089143337234', 'Jl. Cendana No. 26, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(44, 'Budi Pratama 035', '087513902548', 'Jl. Merpati No. 183, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(45, 'Fitri Setiawan 045', '087734453554', 'Jl. Mawar No. 99, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(46, 'Dewi Setiawan 055', '085209028036', 'Jl. Sudirman No. 123, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(47, 'Joko Setiawan 065', '088077004252', 'Jl. Anggrek No. 31, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(48, 'Fitri Permata 075', '089289271029', 'Jl. Melati No. 61, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(49, 'Eko Kusuma 085', '081579582068', 'Jl. Garuda No. 53, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(50, 'Fitri Permata 095', '082150953022', 'Jl. Anggrek No. 16, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(51, 'Fitri Utami 006', '088434281282', 'Jl. Mawar No. 6, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(52, 'Joko Lestari 016', '085905991248', 'Jl. Mawar No. 155, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(53, 'Dewi Pratama 026', '080831135279', 'Jl. Anggrek No. 147, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(54, 'Budi Lestari 036', '088918588402', 'Jl. Merpati No. 156, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(55, 'Hana Lestari 046', '081466110294', 'Jl. Diponegoro No. 18, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(56, 'Dewi Santoso 056', '082286707416', 'Jl. Sudirman No. 101, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(57, 'Eko Wijaya 066', '082652586291', 'Jl. Anggrek No. 177, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(58, 'Dewi Utami 076', '086304623499', 'Jl. Sudirman No. 78, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(59, 'Gilang Wijaya 086', '085407049409', 'Jl. Garuda No. 21, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(60, 'Andi Permata 096', '087066747292', 'Jl. Garuda No. 131, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(61, 'Andi Wijaya 007', '083841021558', 'Jl. Diponegoro No. 140, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(62, 'Hana Saputra 017', '083465757969', 'Jl. Anggrek No. 133, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(63, 'Eko Permata 027', '083597083113', 'Jl. Melati No. 83, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(64, 'Gilang Utami 037', '080553606022', 'Jl. Diponegoro No. 95, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(65, 'Eko Utami 047', '080911955936', 'Jl. Anggrek No. 61, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(66, 'Joko Pratama 057', '083695309966', 'Jl. Garuda No. 90, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(67, 'Budi Wijaya 067', '085622895653', 'Jl. Merpati No. 94, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(68, 'Hana Kusuma 077', '089016580310', 'Jl. Cendana No. 197, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(69, 'Fitri Utami 087', '080129445763', 'Jl. Diponegoro No. 118, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(70, 'Andi Permata 097', '088377494223', 'Jl. Flamboyan No. 174, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(71, 'Joko Setiawan 008', '089214108492', 'Jl. Garuda No. 23, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(72, 'Indra Santoso 018', '085540929944', 'Jl. Cendana No. 32, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(73, 'Andi Setiawan 028', '085658064443', 'Jl. Diponegoro No. 55, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(74, 'Budi Santoso 038', '086740753452', 'Jl. Mawar No. 159, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(75, 'Andi Kusuma 048', '082094153558', 'Jl. Melati No. 163, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(76, 'Fitri Lestari 058', '085490944381', 'Jl. Melati No. 154, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(77, 'Gilang Permata 068', '088896825461', 'Jl. Garuda No. 167, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(78, 'Indra Pratama 078', '086357651023', 'Jl. Melati No. 87, Malang', '2026-11-08 19:15:47', 'AKTIF'),
-(79, 'Eko Santoso 088', '089869359833', 'Jl. Cendana No. 111, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(80, 'Gilang Lestari 098', '086231636401', 'Jl. Kenanga No. 70, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(81, 'Andi Pratama 009', '081203010819', 'Jl. Cendana No. 33, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(82, 'Andi Lestari 019', '081445447394', 'Jl. Diponegoro No. 91, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(83, 'Citra Santoso 029', '085816001878', 'Jl. Flamboyan No. 75, Bekasi', '2026-11-08 19:15:47', 'AKTIF'),
-(84, 'Indra Wijaya 039', '084618499069', 'Jl. Mawar No. 58, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(85, 'Citra Wijaya 049', '089131448929', 'Jl. Flamboyan No. 150, Surabaya', '2026-11-08 19:15:47', 'AKTIF'),
-(86, 'Joko Lestari 059', '081290810081', 'Jl. Diponegoro No. 104, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(87, 'Gilang Permata 069', '084656233391', 'Jl. Sudirman No. 126, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(88, 'Hana Wijaya 079', '087458278478', 'Jl. Merpati No. 167, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(89, 'Budi Permata 089', '085842808546', 'Jl. Mawar No. 24, Jakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(90, 'Joko Kusuma 099', '081379750288', 'Jl. Sudirman No. 2, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(91, 'Indra Lestari 010', '086489626184', 'Jl. Flamboyan No. 84, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(92, 'Andi Wijaya 020', '087331532954', 'Jl. Flamboyan No. 46, Depok', '2026-11-08 19:15:47', 'AKTIF'),
-(93, 'Hana Permata 030', '084972367011', 'Jl. Diponegoro No. 7, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(94, 'Budi Permata 040', '089955259757', 'Jl. Flamboyan No. 71, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(95, 'Gilang Santoso 050', '081224592711', 'Jl. Kenanga No. 8, Semarang', '2026-11-08 19:15:47', 'AKTIF'),
-(96, 'Gilang Pratama 060', '083882707444', 'Jl. Garuda No. 165, Bogor', '2026-11-08 19:15:47', 'AKTIF'),
-(97, 'Budi Santoso 070', '086935084608', 'Jl. Kenanga No. 38, Bandung', '2026-11-08 19:15:47', 'AKTIF'),
-(98, 'Dewi Lestari 080', '089554923129', 'Jl. Mawar No. 1, Yogyakarta', '2026-11-08 19:15:47', 'AKTIF'),
-(99, 'Eko Kusuma 090', '089867228148', 'Jl. Diponegoro No. 192, Tangerang', '2026-11-08 19:15:47', 'AKTIF'),
-(100, 'Dewi Lestari 100', '081892594016', 'Jl. Mawar No. 73, Surabaya', '2026-11-08 19:15:47', 'AKTIF');
+(1, 'Citra Kusuma 001', '088019392618', 'Jl. Diponegoro No. 53, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(2, 'Indra Permata 002', '080835770006', 'Jl. Diponegoro No. 53, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(3, 'Citra Lestari 003', '087660965758', 'Jl. Diponegoro No. 121, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(4, 'Fitri Kusuma 004', '087214098085', 'Jl. Cendana No. 85, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(5, 'Eko Hidayat 005', '085824140492', 'Jl. Flamboyan No. 126, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(6, 'Hana Santoso 006', '080919787856', 'Jl. Mawar No. 46, Tangerang', '2026-12-02 15:23:23', 'AKTIF'),
+(7, 'Fitri Saputra 007', '081177045312', 'Jl. Mawar No. 83, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(8, 'Hana Pratama 008', '089005933989', 'Jl. Anggrek No. 39, Tangerang', '2026-12-02 15:23:23', 'AKTIF'),
+(9, 'Fitri Saputra 009', '083592792035', 'Jl. Kenanga No. 11, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(10, 'Hana Setiawan 010', '084534105578', 'Jl. Flamboyan No. 6, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(11, 'Eko Setiawan 011', '084290335946', 'Jl. Anggrek No. 105, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(12, 'Andi Hidayat 012', '081110672625', 'Jl. Diponegoro No. 49, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(13, 'Gilang Hidayat 013', '080675304756', 'Jl. Diponegoro No. 95, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(14, 'Dewi Saputra 014', '085805364610', 'Jl. Cendana No. 160, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(15, 'Indra Saputra 015', '088548376624', 'Jl. Diponegoro No. 37, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(16, 'Hana Permata 016', '085888981219', 'Jl. Kenanga No. 91, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(17, 'Dewi Setiawan 017', '089709984603', 'Jl. Sudirman No. 117, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(18, 'Dewi Setiawan 018', '086496714126', 'Jl. Cendana No. 112, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(19, 'Hana Hidayat 019', '089570798240', 'Jl. Kenanga No. 114, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(20, 'Budi Setiawan 020', '080182759901', 'Jl. Anggrek No. 174, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(21, 'Dewi Pratama 021', '082684144948', 'Jl. Kenanga No. 45, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(22, 'Hana Santoso 022', '080353599684', 'Jl. Garuda No. 111, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(23, 'Budi Lestari 023', '087203657419', 'Jl. Sudirman No. 187, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(24, 'Citra Kusuma 024', '086637540745', 'Jl. Kenanga No. 42, Semarang', '2026-12-02 15:23:23', 'AKTIF'),
+(25, 'Joko Pratama 025', '080369036216', 'Jl. Mawar No. 149, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(26, 'Hana Saputra 026', '083138353492', 'Jl. Kenanga No. 69, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(27, 'Gilang Permata 027', '086965585972', 'Jl. Sudirman No. 37, Semarang', '2026-12-02 15:23:23', 'AKTIF'),
+(28, 'Citra Pratama 028', '085750609408', 'Jl. Garuda No. 185, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(29, 'Dewi Permata 029', '085456860750', 'Jl. Mawar No. 25, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(30, 'Eko Permata 030', '087045789050', 'Jl. Garuda No. 139, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(31, 'Hana Wijaya 031', '084527556043', 'Jl. Kenanga No. 132, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(32, 'Dewi Setiawan 032', '085492160632', 'Jl. Diponegoro No. 181, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(33, 'Citra Utami 033', '082664745536', 'Jl. Diponegoro No. 196, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(34, 'Budi Hidayat 034', '086691798229', 'Jl. Sudirman No. 15, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(35, 'Dewi Hidayat 035', '083553793889', 'Jl. Mawar No. 184, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(36, 'Budi Setiawan 036', '084056842610', 'Jl. Melati No. 197, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(37, 'Andi Kusuma 037', '084009185120', 'Jl. Diponegoro No. 101, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(38, 'Joko Kusuma 038', '084852237612', 'Jl. Flamboyan No. 138, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(39, 'Gilang Pratama 039', '089605664023', 'Jl. Garuda No. 5, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(40, 'Indra Kusuma 040', '080264401063', 'Jl. Melati No. 57, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(41, 'Budi Lestari 041', '085361802089', 'Jl. Melati No. 145, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(42, 'Indra Saputra 042', '083249409769', 'Jl. Melati No. 42, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(43, 'Andi Lestari 043', '082002402601', 'Jl. Kenanga No. 156, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(44, 'Joko Permata 044', '088428914554', 'Jl. Merpati No. 115, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(45, 'Citra Wijaya 045', '080141994180', 'Jl. Diponegoro No. 166, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(46, 'Fitri Lestari 046', '086418083660', 'Jl. Anggrek No. 189, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(47, 'Budi Pratama 047', '085646879333', 'Jl. Garuda No. 56, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(48, 'Citra Pratama 048', '086314988849', 'Jl. Diponegoro No. 8, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(49, 'Andi Wijaya 049', '088345933713', 'Jl. Melati No. 157, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(50, 'Dewi Wijaya 050', '089670199230', 'Jl. Merpati No. 108, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(51, 'Eko Permata 051', '082900362594', 'Jl. Sudirman No. 39, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(52, 'Andi Utami 052', '086127514509', 'Jl. Garuda No. 200, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(53, 'Eko Wijaya 053', '080844472265', 'Jl. Cendana No. 61, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(54, 'Joko Pratama 054', '082064646363', 'Jl. Diponegoro No. 191, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(55, 'Citra Lestari 055', '086627265956', 'Jl. Flamboyan No. 21, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(56, 'Andi Lestari 056', '081504289229', 'Jl. Melati No. 164, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(57, 'Citra Lestari 057', '084944296223', 'Jl. Sudirman No. 113, Semarang', '2026-12-02 15:23:23', 'AKTIF'),
+(58, 'Citra Saputra 058', '089878708962', 'Jl. Flamboyan No. 75, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(59, 'Budi Santoso 059', '085896853754', 'Jl. Garuda No. 164, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(60, 'Citra Wijaya 060', '089856816688', 'Jl. Diponegoro No. 134, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(61, 'Indra Permata 061', '082554043897', 'Jl. Cendana No. 28, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(62, 'Dewi Hidayat 062', '082344930583', 'Jl. Merpati No. 77, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(63, 'Budi Kusuma 063', '089033210714', 'Jl. Flamboyan No. 115, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(64, 'Hana Wijaya 064', '085302523761', 'Jl. Cendana No. 23, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(65, 'Dewi Saputra 065', '084606904671', 'Jl. Diponegoro No. 42, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(66, 'Hana Pratama 066', '089878947175', 'Jl. Garuda No. 148, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(67, 'Budi Saputra 067', '083366999154', 'Jl. Kenanga No. 94, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(68, 'Indra Hidayat 068', '085225868071', 'Jl. Kenanga No. 97, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(69, 'Eko Pratama 069', '088818125127', 'Jl. Kenanga No. 77, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(70, 'Citra Permata 070', '080165961813', 'Jl. Anggrek No. 148, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(71, 'Joko Kusuma 071', '084782175379', 'Jl. Flamboyan No. 195, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(72, 'Budi Santoso 072', '086700523036', 'Jl. Mawar No. 119, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(73, 'Citra Santoso 073', '085315062334', 'Jl. Kenanga No. 158, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(74, 'Budi Kusuma 074', '084706004918', 'Jl. Cendana No. 51, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(75, 'Fitri Setiawan 075', '089628495825', 'Jl. Diponegoro No. 194, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(76, 'Gilang Kusuma 076', '081758646715', 'Jl. Diponegoro No. 50, Semarang', '2026-12-02 15:23:23', 'AKTIF'),
+(77, 'Budi Santoso 077', '081200324204', 'Jl. Mawar No. 34, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(78, 'Budi Setiawan 078', '085205675144', 'Jl. Merpati No. 186, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(79, 'Joko Saputra 079', '080179849956', 'Jl. Cendana No. 128, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(80, 'Joko Hidayat 080', '086392368400', 'Jl. Cendana No. 185, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(81, 'Hana Saputra 081', '084860979518', 'Jl. Diponegoro No. 46, Semarang', '2026-12-02 15:23:23', 'AKTIF'),
+(82, 'Joko Setiawan 082', '087741187613', 'Jl. Melati No. 157, Tangerang', '2026-12-02 15:23:23', 'AKTIF'),
+(83, 'Joko Setiawan 083', '081924250323', 'Jl. Melati No. 99, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(84, 'Fitri Utami 084', '087968507342', 'Jl. Sudirman No. 166, Depok', '2026-12-02 15:23:23', 'AKTIF'),
+(85, 'Fitri Pratama 085', '085370832751', 'Jl. Cendana No. 200, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(86, 'Andi Saputra 086', '084264516918', 'Jl. Garuda No. 90, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(87, 'Gilang Wijaya 087', '087289013021', 'Jl. Cendana No. 162, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(88, 'Hana Setiawan 088', '087245529552', 'Jl. Merpati No. 30, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(89, 'Dewi Wijaya 089', '086441771421', 'Jl. Kenanga No. 81, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(90, 'Indra Kusuma 090', '087492126401', 'Jl. Garuda No. 96, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(91, 'Dewi Saputra 091', '088984500373', 'Jl. Diponegoro No. 28, Bogor', '2026-12-02 15:23:23', 'AKTIF'),
+(92, 'Fitri Saputra 092', '083880951138', 'Jl. Anggrek No. 164, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(93, 'Andi Kusuma 093', '088816875972', 'Jl. Cendana No. 32, Bandung', '2026-12-02 15:23:23', 'AKTIF'),
+(94, 'Andi Saputra 094', '082683268536', 'Jl. Melati No. 59, Yogyakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(95, 'Budi Santoso 095', '080521274712', 'Jl. Garuda No. 144, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(96, 'Budi Saputra 096', '081908287910', 'Jl. Flamboyan No. 179, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(97, 'Citra Saputra 097', '089987541688', 'Jl. Merpati No. 15, Bekasi', '2026-12-02 15:23:23', 'AKTIF'),
+(98, 'Eko Santoso 098', '089799394951', 'Jl. Cendana No. 1, Surabaya', '2026-12-02 15:23:23', 'AKTIF'),
+(99, 'Budi Lestari 099', '086044200068', 'Jl. Anggrek No. 155, Malang', '2026-12-02 15:23:23', 'AKTIF'),
+(100, 'Citra Kusuma 100', '082736439977', 'Jl. Cendana No. 144, Jakarta', '2026-12-02 15:23:23', 'AKTIF'),
+(101, 'Gyuuu', NULL, 'Yuuu', '2026-12-11 11:28:03', 'AKTIF'),
+(102, 'Rani', '097862939', 'Jskdhsis', '2026-12-11 13:30:40', 'AKTIF');
 
 -- --------------------------------------------------------
 
@@ -424,7 +395,7 @@ INSERT INTO `anggota` (`id_anggota`, `nama_anggota`, `telepon`, `alamat`, `tangg
 --
 
 CREATE TABLE `buku` (
-  `id_buku` bigint(20) UNSIGNED NOT NULL,
+  `id_buku` bigint(20) NOT NULL,
   `kode_buku` varchar(20) NOT NULL,
   `judul` varchar(150) NOT NULL,
   `pengarang` varchar(100) NOT NULL,
@@ -441,106 +412,110 @@ CREATE TABLE `buku` (
 --
 
 INSERT INTO `buku` (`id_buku`, `kode_buku`, `judul`, `pengarang`, `penerbit`, `tahun_terbit`, `kategori`, `stok_total`, `stok_tersedia`, `stok_minimum`) VALUES
-(1, 'BK-206ab7cfdb6e11f1', 'Matematika Diskrit Jilid 001', 'Andi Utami', 'Tunas Bangsa', 2022, 'Ekonomi', 0, 0, 6),
-(2, 'BK-206ac481db6e11f1', 'Kecerdasan Buatan Jilid 011', 'Budi Pratama', 'Karya Cendekia', 2012, 'Teknologi', 10, 10, 6),
-(3, 'BK-206aca46db6e11f1', 'Basis Data Jilid 021', 'Andi Kusuma', 'Cahaya Ilmu', 2024, 'Sains', 10, 10, 5),
-(4, 'BK-206acddedb6e11f1', 'Jaringan Komputer Jilid 031', 'Indra Kusuma', 'Karya Cendekia', 2017, 'Sains', 0, 0, 3),
-(5, 'BK-206ad164db6e11f1', 'Jaringan Komputer Jilid 041', 'Fitri Saputra', 'Pustaka Nusantara', 2016, 'Teknologi', 0, 0, 9),
-(6, 'BK-206ad3c4db6e11f1', 'Ekonomi Mikro Jilid 051', 'Eko Wijaya', 'Bintang Literasi', 2020, 'Sains', 0, 0, 10),
-(7, 'BK-206ad588db6e11f1', 'Manajemen Proyek Jilid 061', 'Eko Utami', 'Mitra Aksara', 2023, 'Teknologi', 0, 0, 2),
-(8, 'BK-206ad77adb6e11f1', 'Pemrograman Dasar Jilid 071', 'Joko Santoso', 'Mitra Aksara', 2015, 'Ekonomi', 0, 0, 4),
-(9, 'BK-206ad9a6db6e11f1', 'Kecerdasan Buatan Jilid 081', 'Andi Santoso', 'Pustaka Nusantara', 2017, 'Sains', 0, 0, 9),
-(10, 'BK-206adb3ddb6e11f1', 'Jaringan Komputer Jilid 091', 'Eko Santoso', 'Tunas Bangsa', 2015, 'Teknologi', 0, 0, 6),
-(11, 'BK-206adcdcdb6e11f1', 'Jaringan Komputer Jilid 002', 'Joko Utami', 'Cahaya Ilmu', 2014, 'Teknologi', 0, 0, 4),
-(12, 'BK-206ade66db6e11f1', 'Kecerdasan Buatan Jilid 012', 'Andi Lestari', 'Tunas Bangsa', 2008, 'Sastra', 0, 0, 9),
-(13, 'BK-206adfe9db6e11f1', 'Matematika Diskrit Jilid 022', 'Indra Hidayat', 'Karya Cendekia', 2024, 'Sejarah', 0, 0, 7),
-(14, 'BK-206ae151db6e11f1', 'Kecerdasan Buatan Jilid 032', 'Indra Santoso', 'Bintang Literasi', 2024, 'Sejarah', 0, 0, 9),
-(15, 'BK-206ae2b8db6e11f1', 'Basis Data Jilid 042', 'Citra Utami', 'Tunas Bangsa', 2013, 'Ekonomi', 0, 0, 6),
-(16, 'BK-206ae48ddb6e11f1', 'Pemrograman Dasar Jilid 052', 'Hana Permata', 'Mitra Aksara', 2005, 'Ekonomi', 0, 0, 4),
-(17, 'BK-206ae669db6e11f1', 'Ekonomi Mikro Jilid 062', 'Gilang Utami', 'Karya Cendekia', 2006, 'Teknologi', 0, 0, 10),
-(18, 'BK-206ae7f1db6e11f1', 'Sejarah Indonesia Jilid 072', 'Hana Setiawan', 'Mitra Aksara', 2024, 'Sastra', 0, 0, 3),
-(19, 'BK-206ae968db6e11f1', 'Manajemen Proyek Jilid 082', 'Indra Setiawan', 'Tunas Bangsa', 2001, 'Sains', 0, 0, 7),
-(20, 'BK-206aead9db6e11f1', 'Manajemen Proyek Jilid 092', 'Fitri Saputra', 'Pustaka Nusantara', 2006, 'Ekonomi', 0, 0, 8),
-(21, 'BK-206aec7bdb6e11f1', 'Sastra Nusantara Jilid 003', 'Indra Pratama', 'Mitra Aksara', 2022, 'Sains', 0, 0, 6),
-(22, 'BK-206aee19db6e11f1', 'Sastra Nusantara Jilid 013', 'Citra Pratama', 'Bintang Literasi', 2011, 'Sejarah', 0, 0, 2),
-(23, 'BK-206aef92db6e11f1', 'Pemrograman Dasar Jilid 023', 'Citra Lestari', 'Cahaya Ilmu', 2018, 'Sejarah', 0, 0, 5),
-(24, 'BK-206af0fddb6e11f1', 'Pemrograman Dasar Jilid 033', 'Indra Saputra', 'Pustaka Nusantara', 2006, 'Ekonomi', 0, 0, 8),
-(25, 'BK-206af276db6e11f1', 'Manajemen Proyek Jilid 043', 'Budi Wijaya', 'Mitra Aksara', 2019, 'Sejarah', 0, 0, 10),
-(26, 'BK-206af3f0db6e11f1', 'Sastra Nusantara Jilid 053', 'Andi Pratama', 'Pustaka Nusantara', 2023, 'Sastra', 0, 0, 10),
-(27, 'BK-206af55cdb6e11f1', 'Basis Data Jilid 063', 'Hana Permata', 'Cahaya Ilmu', 2012, 'Sejarah', 0, 0, 6),
-(28, 'BK-206af6d6db6e11f1', 'Kecerdasan Buatan Jilid 073', 'Eko Lestari', 'Pustaka Nusantara', 2022, 'Ekonomi', 0, 0, 8),
-(29, 'BK-206af852db6e11f1', 'Manajemen Proyek Jilid 083', 'Dewi Pratama', 'Pustaka Nusantara', 2008, 'Sastra', 0, 0, 3),
-(30, 'BK-206af9d1db6e11f1', 'Sastra Nusantara Jilid 093', 'Andi Pratama', 'Pustaka Nusantara', 2009, 'Sastra', 0, 0, 8),
-(31, 'BK-206afbe7db6e11f1', 'Sastra Nusantara Jilid 004', 'Fitri Kusuma', 'Bintang Literasi', 2022, 'Sastra', 0, 0, 4),
-(32, 'BK-206afd81db6e11f1', 'Fisika Modern Jilid 014', 'Fitri Permata', 'Cahaya Ilmu', 2013, 'Ekonomi', 0, 0, 8),
-(33, 'BK-206aff3bdb6e11f1', 'Pemrograman Dasar Jilid 024', 'Joko Permata', 'Tunas Bangsa', 2019, 'Teknologi', 0, 0, 6),
-(34, 'BK-206b00a7db6e11f1', 'Basis Data Jilid 034', 'Budi Saputra', 'Bintang Literasi', 2011, 'Sastra', 0, 0, 10),
-(35, 'BK-206b022cdb6e11f1', 'Basis Data Jilid 044', 'Joko Wijaya', 'Pustaka Nusantara', 2024, 'Sejarah', 0, 0, 5),
-(36, 'BK-206b03a0db6e11f1', 'Manajemen Proyek Jilid 054', 'Budi Lestari', 'Bintang Literasi', 2010, 'Sains', 0, 0, 3),
-(37, 'BK-206b0523db6e11f1', 'Sastra Nusantara Jilid 064', 'Eko Saputra', 'Mitra Aksara', 2013, 'Sains', 0, 0, 4),
-(38, 'BK-206b069adb6e11f1', 'Matematika Diskrit Jilid 074', 'Budi Wijaya', 'Bintang Literasi', 2010, 'Sastra', 0, 0, 3),
-(39, 'BK-206b0808db6e11f1', 'Ekonomi Mikro Jilid 084', 'Citra Kusuma', 'Cahaya Ilmu', 2008, 'Ekonomi', 0, 0, 10),
-(40, 'BK-206b0994db6e11f1', 'Fisika Modern Jilid 094', 'Dewi Pratama', 'Cahaya Ilmu', 2020, 'Sastra', 0, 0, 7),
-(41, 'BK-206b0b35db6e11f1', 'Manajemen Proyek Jilid 005', 'Eko Kusuma', 'Tunas Bangsa', 2009, 'Sains', 0, 0, 5),
-(42, 'BK-206b0c97db6e11f1', 'Jaringan Komputer Jilid 015', 'Joko Hidayat', 'Karya Cendekia', 2019, 'Sejarah', 0, 0, 2),
-(43, 'BK-206b0dfadb6e11f1', 'Ekonomi Mikro Jilid 025', 'Citra Hidayat', 'Cahaya Ilmu', 2018, 'Ekonomi', 0, 0, 5),
-(44, 'BK-206b0f53db6e11f1', 'Jaringan Komputer Jilid 035', 'Citra Santoso', 'Mitra Aksara', 2024, 'Sains', 0, 0, 8),
-(45, 'BK-206b10b8db6e11f1', 'Ekonomi Mikro Jilid 045', 'Gilang Utami', 'Bintang Literasi', 2015, 'Sains', 0, 0, 3),
-(46, 'BK-206b122adb6e11f1', 'Ekonomi Mikro Jilid 055', 'Budi Saputra', 'Bintang Literasi', 2000, 'Sastra', 0, 0, 9),
-(47, 'BK-206b138adb6e11f1', 'Fisika Modern Jilid 065', 'Fitri Kusuma', 'Karya Cendekia', 2025, 'Sastra', 0, 0, 9),
-(48, 'BK-206b14e9db6e11f1', 'Matematika Diskrit Jilid 075', 'Joko Pratama', 'Karya Cendekia', 2011, 'Ekonomi', 0, 0, 6),
-(49, 'BK-206b1645db6e11f1', 'Sejarah Indonesia Jilid 085', 'Fitri Utami', 'Pustaka Nusantara', 2020, 'Ekonomi', 0, 0, 10),
-(50, 'BK-206b1795db6e11f1', 'Pemrograman Dasar Jilid 095', 'Eko Pratama', 'Tunas Bangsa', 2008, 'Ekonomi', 0, 0, 7),
-(51, 'BK-206b1914db6e11f1', 'Basis Data Jilid 006', 'Citra Kusuma', 'Mitra Aksara', 2012, 'Ekonomi', 0, 0, 3),
-(52, 'BK-206b1a7fdb6e11f1', 'Basis Data Jilid 016', 'Andi Saputra', 'Cahaya Ilmu', 2004, 'Ekonomi', 0, 0, 2),
-(53, 'BK-206b1bf6db6e11f1', 'Fisika Modern Jilid 026', 'Indra Permata', 'Tunas Bangsa', 2003, 'Ekonomi', 0, 0, 3),
-(54, 'BK-206b1d59db6e11f1', 'Basis Data Jilid 036', 'Dewi Wijaya', 'Karya Cendekia', 2015, 'Sejarah', 0, 0, 8),
-(55, 'BK-206b1eb7db6e11f1', 'Fisika Modern Jilid 046', 'Joko Hidayat', 'Mitra Aksara', 2007, 'Sains', 0, 0, 6),
-(56, 'BK-206b200adb6e11f1', 'Manajemen Proyek Jilid 056', 'Fitri Lestari', 'Mitra Aksara', 2017, 'Ekonomi', 0, 0, 8),
-(57, 'BK-206b2165db6e11f1', 'Fisika Modern Jilid 066', 'Budi Utami', 'Mitra Aksara', 2014, 'Sejarah', 0, 0, 2),
-(58, 'BK-206b22badb6e11f1', 'Manajemen Proyek Jilid 076', 'Andi Utami', 'Tunas Bangsa', 2022, 'Sejarah', 0, 0, 2),
-(59, 'BK-206b240edb6e11f1', 'Jaringan Komputer Jilid 086', 'Indra Utami', 'Cahaya Ilmu', 2013, 'Teknologi', 0, 0, 3),
-(60, 'BK-206b256adb6e11f1', 'Fisika Modern Jilid 096', 'Dewi Pratama', 'Pustaka Nusantara', 2010, 'Sejarah', 0, 0, 3),
-(61, 'BK-206b26e4db6e11f1', 'Fisika Modern Jilid 007', 'Joko Setiawan', 'Karya Cendekia', 2022, 'Teknologi', 0, 0, 9),
-(62, 'BK-206b285adb6e11f1', 'Sastra Nusantara Jilid 017', 'Eko Setiawan', 'Bintang Literasi', 2021, 'Sastra', 0, 0, 9),
-(63, 'BK-206b29b6db6e11f1', 'Fisika Modern Jilid 027', 'Hana Setiawan', 'Mitra Aksara', 2009, 'Sastra', 0, 0, 4),
-(64, 'BK-206b2b08db6e11f1', 'Manajemen Proyek Jilid 037', 'Eko Hidayat', 'Tunas Bangsa', 2024, 'Ekonomi', 0, 0, 8),
-(65, 'BK-206b2c9fdb6e11f1', 'Kecerdasan Buatan Jilid 047', 'Fitri Pratama', 'Bintang Literasi', 2017, 'Sastra', 0, 0, 9),
-(66, 'BK-206b2df5db6e11f1', 'Ekonomi Mikro Jilid 057', 'Andi Hidayat', 'Tunas Bangsa', 2022, 'Sejarah', 0, 0, 9),
-(67, 'BK-206b2f4fdb6e11f1', 'Jaringan Komputer Jilid 067', 'Fitri Hidayat', 'Tunas Bangsa', 2022, 'Sejarah', 0, 0, 7),
-(68, 'BK-206b30a9db6e11f1', 'Pemrograman Dasar Jilid 077', 'Dewi Permata', 'Tunas Bangsa', 2019, 'Teknologi', 0, 0, 2),
-(69, 'BK-206b3203db6e11f1', 'Kecerdasan Buatan Jilid 087', 'Fitri Pratama', 'Bintang Literasi', 2013, 'Ekonomi', 0, 0, 3),
-(70, 'BK-206b335edb6e11f1', 'Kecerdasan Buatan Jilid 097', 'Eko Santoso', 'Pustaka Nusantara', 2013, 'Sejarah', 0, 0, 8),
-(71, 'BK-206b34d1db6e11f1', 'Ekonomi Mikro Jilid 008', 'Hana Pratama', 'Karya Cendekia', 2022, 'Teknologi', 0, 0, 6),
-(72, 'BK-206b3630db6e11f1', 'Sejarah Indonesia Jilid 018', 'Citra Saputra', 'Tunas Bangsa', 2015, 'Ekonomi', 0, 0, 8),
-(73, 'BK-206b378bdb6e11f1', 'Basis Data Jilid 028', 'Eko Setiawan', 'Mitra Aksara', 2021, 'Teknologi', 0, 0, 5),
-(74, 'BK-206b38d7db6e11f1', 'Jaringan Komputer Jilid 038', 'Dewi Kusuma', 'Bintang Literasi', 2013, 'Teknologi', 0, 0, 10),
-(75, 'BK-206b3a28db6e11f1', 'Fisika Modern Jilid 048', 'Andi Kusuma', 'Tunas Bangsa', 2018, 'Sejarah', 0, 0, 5),
-(76, 'BK-206b3b70db6e11f1', 'Sastra Nusantara Jilid 058', 'Hana Santoso', 'Karya Cendekia', 2022, 'Ekonomi', 0, 0, 7),
-(77, 'BK-206b3cd7db6e11f1', 'Sejarah Indonesia Jilid 068', 'Citra Setiawan', 'Tunas Bangsa', 2016, 'Sastra', 0, 0, 10),
-(78, 'BK-206b3e2fdb6e11f1', 'Pemrograman Dasar Jilid 078', 'Dewi Santoso', 'Cahaya Ilmu', 2002, 'Sejarah', 0, 0, 2),
-(79, 'BK-206b3f88db6e11f1', 'Sejarah Indonesia Jilid 088', 'Hana Wijaya', 'Karya Cendekia', 2021, 'Sejarah', 0, 0, 6),
-(80, 'BK-206b40d6db6e11f1', 'Kecerdasan Buatan Jilid 098', 'Citra Permata', 'Tunas Bangsa', 2001, 'Sastra', 0, 0, 5),
-(81, 'BK-206b4244db6e11f1', 'Ekonomi Mikro Jilid 009', 'Dewi Pratama', 'Mitra Aksara', 2025, 'Sastra', 0, 0, 9),
-(82, 'BK-206b43a2db6e11f1', 'Sejarah Indonesia Jilid 019', 'Budi Pratama', 'Bintang Literasi', 2020, 'Teknologi', 0, 0, 7),
-(83, 'BK-206b44fadb6e11f1', 'Ekonomi Mikro Jilid 029', 'Joko Pratama', 'Bintang Literasi', 2009, 'Sains', 0, 0, 10),
-(84, 'BK-206b4645db6e11f1', 'Basis Data Jilid 039', 'Budi Setiawan', 'Cahaya Ilmu', 2015, 'Sains', 0, 0, 5),
-(85, 'BK-206b47a8db6e11f1', 'Pemrograman Dasar Jilid 049', 'Andi Saputra', 'Mitra Aksara', 2001, 'Sejarah', 0, 0, 8),
-(86, 'BK-206b48f4db6e11f1', 'Jaringan Komputer Jilid 059', 'Dewi Kusuma', 'Mitra Aksara', 2019, 'Sejarah', 0, 0, 3),
-(87, 'BK-206b4a50db6e11f1', 'Fisika Modern Jilid 069', 'Hana Pratama', 'Karya Cendekia', 2000, 'Sejarah', 0, 0, 2),
-(88, 'BK-206b4b9bdb6e11f1', 'Matematika Diskrit Jilid 079', 'Joko Kusuma', 'Pustaka Nusantara', 2019, 'Sastra', 0, 0, 2),
-(89, 'BK-206b4e87db6e11f1', 'Kecerdasan Buatan Jilid 089', 'Eko Wijaya', 'Bintang Literasi', 2013, 'Teknologi', 0, 0, 7),
-(90, 'BK-206b50d8db6e11f1', 'Sastra Nusantara Jilid 099', 'Citra Utami', 'Cahaya Ilmu', 2001, 'Sastra', 0, 0, 10),
-(91, 'BK-206b5283db6e11f1', 'Sejarah Indonesia Jilid 010', 'Indra Saputra', 'Cahaya Ilmu', 2015, 'Sains', 0, 0, 3),
-(92, 'BK-206b53f4db6e11f1', 'Fisika Modern Jilid 020', 'Hana Setiawan', 'Bintang Literasi', 2016, 'Sejarah', 0, 0, 4),
-(93, 'BK-206b555adb6e11f1', 'Sejarah Indonesia Jilid 030', 'Andi Pratama', 'Cahaya Ilmu', 2006, 'Sains', 0, 0, 3),
-(94, 'BK-206b56a8db6e11f1', 'Ekonomi Mikro Jilid 040', 'Eko Permata', 'Bintang Literasi', 2001, 'Sastra', 0, 0, 9),
-(95, 'BK-206b57f2db6e11f1', 'Jaringan Komputer Jilid 050', 'Gilang Santoso', 'Mitra Aksara', 2001, 'Sejarah', 0, 0, 7),
-(96, 'BK-206b5944db6e11f1', 'Kecerdasan Buatan Jilid 060', 'Gilang Kusuma', 'Pustaka Nusantara', 2023, 'Ekonomi', 0, 0, 2),
-(97, 'BK-206b5aa1db6e11f1', 'Ekonomi Mikro Jilid 070', 'Fitri Pratama', 'Karya Cendekia', 2021, 'Sejarah', 0, 0, 7),
-(98, 'BK-206b5c18db6e11f1', 'Sejarah Indonesia Jilid 080', 'Joko Santoso', 'Mitra Aksara', 2003, 'Teknologi', 0, 0, 5),
-(99, 'BK-206b5d6bdb6e11f1', 'Sastra Nusantara Jilid 090', 'Citra Setiawan', 'Pustaka Nusantara', 2019, 'Sains', 0, 0, 7),
-(100, 'BK-206b5eb9db6e11f1', 'Pemrograman Dasar Jilid 100', 'Eko Saputra', 'Mitra Aksara', 2013, 'Sains', 0, 0, 4);
+(1, 'BK-A31A6BC2EE2911F1', 'Matematika Diskrit Jilid 001', 'Andi Hidayat', 'Pustaka Nusantara', 2019, 'Sastra', 0, 0, 8),
+(2, 'BK-A31A7A5DEE2911F1', 'Ekonomi Mikro Jilid 002', 'Joko Saputra', 'Karya Cendekia', 2008, 'Sastra', 10, 10, 4),
+(3, 'BK-A31A8268EE2911F1', 'Manajemen Proyek Jilid 003', 'Eko Hidayat', 'Karya Cendekia', 2013, 'Sains', 203, 203, 6),
+(4, 'BK-A31A87A6EE2911F1', 'Fisika Modern Jilid 004', 'Hana Hidayat', 'Pustaka Nusantara', 2018, 'Sains', 0, 0, 9),
+(5, 'BK-A31A8D16EE2911F1', 'Sastra Nusantara Jilid 005', 'Fitri Wijaya', 'Tunas Bangsa', 2023, 'Sastra', 0, 0, 4),
+(6, 'BK-A31A9159EE2911F1', 'Sejarah Indonesia Jilid 006', 'Citra Setiawan', 'Tunas Bangsa', 2002, 'Sastra', 0, 0, 3),
+(7, 'BK-A31A977AEE2911F1', 'Ekonomi Mikro Jilid 007', 'Budi Pratama', 'Bintang Literasi', 2002, 'Sejarah', 0, 0, 8),
+(8, 'BK-A31A9BDFEE2911F1', 'Manajemen Proyek Jilid 008', 'Citra Permata', 'Karya Cendekia', 2016, 'Sejarah', 0, 0, 6),
+(9, 'BK-A31AA020EE2911F1', 'Fisika Modern Jilid 009', 'Eko Santoso', 'Pustaka Nusantara', 2019, 'Sejarah', 0, 0, 3),
+(10, 'BK-A31AA3F4EE2911F1', 'Fisika Modern Jilid 010', 'Hana Pratama', 'Tunas Bangsa', 2009, 'Teknologi', 0, 0, 6),
+(11, 'BK-A31AA781EE2911F1', 'Jaringan Komputer Jilid 011', 'Hana Utami', 'Bintang Literasi', 2000, 'Teknologi', 0, 0, 9),
+(12, 'BK-A31AAAB1EE2911F1', 'Sastra Nusantara Jilid 012', 'Budi Permata', 'Mitra Aksara', 2000, 'Teknologi', 0, 0, 2),
+(13, 'BK-A31AAE00EE2911F1', 'Pemrograman Dasar Jilid 013', 'Citra Setiawan', 'Cahaya Ilmu', 2003, 'Ekonomi', 0, 0, 6),
+(14, 'BK-A31AB136EE2911F1', 'Ekonomi Mikro Jilid 014', 'Budi Saputra', 'Mitra Aksara', 2016, 'Ekonomi', 0, 0, 4),
+(15, 'BK-A31AB441EE2911F1', 'Manajemen Proyek Jilid 015', 'Dewi Pratama', 'Bintang Literasi', 2012, 'Sejarah', 0, 0, 5),
+(16, 'BK-A31AB791EE2911F1', 'Manajemen Proyek Jilid 016', 'Hana Santoso', 'Tunas Bangsa', 2014, 'Ekonomi', 0, 0, 6),
+(17, 'BK-A31ABB11EE2911F1', 'Pemrograman Dasar Jilid 017', 'Indra Hidayat', 'Karya Cendekia', 2005, 'Ekonomi', 0, 0, 9),
+(18, 'BK-A31ABE06EE2911F1', 'Sejarah Indonesia Jilid 018', 'Citra Saputra', 'Pustaka Nusantara', 2024, 'Sastra', 0, 0, 9),
+(19, 'BK-A31AC10FEE2911F1', 'Sastra Nusantara Jilid 019', 'Andi Pratama', 'Pustaka Nusantara', 2011, 'Ekonomi', 0, 0, 3),
+(20, 'BK-A31AC3E6EE2911F1', 'Manajemen Proyek Jilid 020', 'Andi Kusuma', 'Cahaya Ilmu', 2025, 'Sains', 0, 0, 8),
+(21, 'BK-A31AC6D5EE2911F1', 'Sastra Nusantara Jilid 021', 'Dewi Kusuma', 'Cahaya Ilmu', 2022, 'Ekonomi', 0, 0, 9),
+(22, 'BK-A31AC9ADEE2911F1', 'Jaringan Komputer Jilid 022', 'Andi Lestari', 'Cahaya Ilmu', 2012, 'Sejarah', 0, 0, 10),
+(23, 'BK-A31ACC97EE2911F1', 'Ekonomi Mikro Jilid 023', 'Joko Pratama', 'Mitra Aksara', 2004, 'Sastra', 0, 0, 3),
+(24, 'BK-A31ACF70EE2911F1', 'Pemrograman Dasar Jilid 024', 'Indra Setiawan', 'Mitra Aksara', 2004, 'Sastra', 0, 0, 5),
+(25, 'BK-A31AD25BEE2911F1', 'Matematika Diskrit Jilid 025', 'Indra Utami', 'Bintang Literasi', 2005, 'Sastra', 0, 0, 7),
+(26, 'BK-A31AD551EE2911F1', 'Fisika Modern Jilid 026', 'Eko Santoso', 'Bintang Literasi', 2023, 'Sejarah', 0, 0, 9),
+(27, 'BK-A31AD88BEE2911F1', 'Manajemen Proyek Jilid 027', 'Indra Hidayat', 'Karya Cendekia', 2007, 'Teknologi', 0, 0, 4),
+(28, 'BK-A31ADB9BEE2911F1', 'Ekonomi Mikro Jilid 028', 'Gilang Kusuma', 'Cahaya Ilmu', 2003, 'Teknologi', 0, 0, 10),
+(29, 'BK-A31ADEEDEE2911F1', 'Matematika Diskrit Jilid 029', 'Dewi Kusuma', 'Cahaya Ilmu', 2000, 'Sains', 0, 0, 9),
+(30, 'BK-A31AE20EEE2911F1', 'Jaringan Komputer Jilid 030', 'Hana Saputra', 'Pustaka Nusantara', 2012, 'Ekonomi', 0, 0, 5),
+(31, 'BK-A31AE4FBEE2911F1', 'Basis Data Jilid 031', 'Fitri Pratama', 'Tunas Bangsa', 2008, 'Ekonomi', 0, 0, 5),
+(32, 'BK-A31AE85FEE2911F1', 'Matematika Diskrit Jilid 032', 'Hana Utami', 'Mitra Aksara', 2014, 'Sejarah', 0, 0, 9),
+(33, 'BK-A31AEC96EE2911F1', 'Kecerdasan Buatan Jilid 033', 'Budi Saputra', 'Cahaya Ilmu', 2014, 'Teknologi', 0, 0, 3),
+(34, 'BK-A31AF040EE2911F1', 'Basis Data Jilid 034', 'Dewi Permata', 'Mitra Aksara', 2018, 'Teknologi', 25, 25, 9),
+(35, 'BK-A31AF369EE2911F1', 'Ekonomi Mikro Jilid 035', 'Dewi Pratama', 'Pustaka Nusantara', 2010, 'Sejarah', 0, 0, 7),
+(36, 'BK-A31AF690EE2911F1', 'Kecerdasan Buatan Jilid 036', 'Gilang Permata', 'Tunas Bangsa', 2014, 'Sains', 0, 0, 5),
+(37, 'BK-A31AFA0CEE2911F1', 'Sejarah Indonesia Jilid 037', 'Hana Santoso', 'Cahaya Ilmu', 2021, 'Sains', 0, 0, 5),
+(38, 'BK-A31AFD20EE2911F1', 'Sastra Nusantara Jilid 038', 'Gilang Pratama', 'Mitra Aksara', 2012, 'Sastra', 0, 0, 8),
+(39, 'BK-A31AFFF2EE2911F1', 'Matematika Diskrit Jilid 039', 'Budi Saputra', 'Mitra Aksara', 2020, 'Sejarah', 0, 0, 8),
+(40, 'BK-A31B02B9EE2911F1', 'Fisika Modern Jilid 040', 'Citra Pratama', 'Karya Cendekia', 2020, 'Sastra', 0, 0, 4),
+(41, 'BK-A31B058FEE2911F1', 'Manajemen Proyek Jilid 041', 'Dewi Santoso', 'Tunas Bangsa', 2006, 'Sastra', 0, 0, 3),
+(42, 'BK-A31B084BEE2911F1', 'Pemrograman Dasar Jilid 042', 'Gilang Pratama', 'Cahaya Ilmu', 2025, 'Sains', 0, 0, 8),
+(43, 'BK-A31B0B17EE2911F1', 'Sastra Nusantara Jilid 043', 'Fitri Wijaya', 'Cahaya Ilmu', 2005, 'Sains', 0, 0, 9),
+(44, 'BK-A31B0DD4EE2911F1', 'Basis Data Jilid 044', 'Dewi Lestari', 'Pustaka Nusantara', 2025, 'Sastra', 0, 0, 9),
+(45, 'BK-A31B1090EE2911F1', 'Ekonomi Mikro Jilid 045', 'Citra Utami', 'Karya Cendekia', 2020, 'Sastra', 0, 0, 4),
+(46, 'BK-A31B133FEE2911F1', 'Kecerdasan Buatan Jilid 046', 'Joko Kusuma', 'Karya Cendekia', 2009, 'Sejarah', 0, 0, 7),
+(47, 'BK-A31B15F4EE2911F1', 'Sastra Nusantara Jilid 047', 'Joko Wijaya', 'Pustaka Nusantara', 2002, 'Sains', 0, 0, 5),
+(48, 'BK-A31B18A5EE2911F1', 'Sastra Nusantara Jilid 048', 'Hana Kusuma', 'Karya Cendekia', 2017, 'Sains', 0, 0, 8),
+(49, 'BK-A31B1B68EE2911F1', 'Sejarah Indonesia Jilid 049', 'Gilang Pratama', 'Bintang Literasi', 2007, 'Teknologi', 0, 0, 3),
+(50, 'BK-A31B1E28EE2911F1', 'Kecerdasan Buatan Jilid 050', 'Joko Setiawan', 'Pustaka Nusantara', 2016, 'Ekonomi', 0, 0, 4),
+(51, 'BK-A31B20D8EE2911F1', 'Kecerdasan Buatan Jilid 051', 'Andi Saputra', 'Karya Cendekia', 2004, 'Sejarah', 0, 0, 3),
+(52, 'BK-A31B2387EE2911F1', 'Ekonomi Mikro Jilid 052', 'Dewi Saputra', 'Karya Cendekia', 2024, 'Sejarah', 0, 0, 6),
+(53, 'BK-A31B2643EE2911F1', 'Matematika Diskrit Jilid 053', 'Joko Wijaya', 'Tunas Bangsa', 2011, 'Sastra', 0, 0, 3),
+(54, 'BK-A31B28F3EE2911F1', 'Ekonomi Mikro Jilid 054', 'Andi Kusuma', 'Tunas Bangsa', 2001, 'Sains', 0, 0, 6),
+(55, 'BK-A31B2BB4EE2911F1', 'Matematika Diskrit Jilid 055', 'Joko Lestari', 'Cahaya Ilmu', 2023, 'Sastra', 0, 0, 2),
+(56, 'BK-A31B2EC2EE2911F1', 'Matematika Diskrit Jilid 056', 'Citra Hidayat', 'Mitra Aksara', 2019, 'Sastra', 0, 0, 2),
+(57, 'BK-A31B36AEEE2911F1', 'Manajemen Proyek Jilid 057', 'Andi Utami', 'Bintang Literasi', 2016, 'Sains', 0, 0, 2),
+(58, 'BK-A31B3AC5EE2911F1', 'Sejarah Indonesia Jilid 058', 'Citra Lestari', 'Bintang Literasi', 2000, 'Sastra', 0, 0, 2),
+(59, 'BK-A31B3E7CEE2911F1', 'Basis Data Jilid 059', 'Eko Utami', 'Bintang Literasi', 2014, 'Teknologi', 0, 0, 5),
+(60, 'BK-A31B4241EE2911F1', 'Pemrograman Dasar Jilid 060', 'Indra Wijaya', 'Pustaka Nusantara', 2011, 'Ekonomi', 0, 0, 6),
+(61, 'BK-A31B460FEE2911F1', 'Ekonomi Mikro Jilid 061', 'Citra Permata', 'Tunas Bangsa', 2003, 'Ekonomi', 0, 0, 8),
+(62, 'BK-A31B49D3EE2911F1', 'Pemrograman Dasar Jilid 062', 'Budi Utami', 'Cahaya Ilmu', 2001, 'Sastra', 0, 0, 10),
+(63, 'BK-A31B4D7FEE2911F1', 'Matematika Diskrit Jilid 063', 'Dewi Santoso', 'Pustaka Nusantara', 2006, 'Ekonomi', 0, 0, 2),
+(64, 'BK-A31B5155EE2911F1', 'Matematika Diskrit Jilid 064', 'Budi Lestari', 'Tunas Bangsa', 2023, 'Sejarah', 0, 0, 10),
+(65, 'BK-A31B5574EE2911F1', 'Sejarah Indonesia Jilid 065', 'Andi Wijaya', 'Cahaya Ilmu', 2015, 'Teknologi', 0, 0, 9),
+(66, 'BK-A31B5919EE2911F1', 'Manajemen Proyek Jilid 066', 'Fitri Lestari', 'Mitra Aksara', 2016, 'Ekonomi', 0, 0, 4),
+(67, 'BK-A31B5CC0EE2911F1', 'Fisika Modern Jilid 067', 'Fitri Setiawan', 'Cahaya Ilmu', 2000, 'Sastra', 0, 0, 4),
+(68, 'BK-A31B605BEE2911F1', 'Sastra Nusantara Jilid 068', 'Budi Santoso', 'Karya Cendekia', 2009, 'Sastra', 0, 0, 9),
+(69, 'BK-A31B6409EE2911F1', 'Sejarah Indonesia Jilid 069', 'Budi Kusuma', 'Pustaka Nusantara', 2001, 'Sains', 0, 0, 3),
+(70, 'BK-A31B67A4EE2911F1', 'Kecerdasan Buatan Jilid 070', 'Citra Santoso', 'Bintang Literasi', 2007, 'Sejarah', 0, 0, 3),
+(71, 'BK-A31B6B4AEE2911F1', 'Jaringan Komputer Jilid 071', 'Andi Santoso', 'Pustaka Nusantara', 2003, 'Sains', 0, 0, 3),
+(72, 'BK-A31B6EEDEE2911F1', 'Kecerdasan Buatan Jilid 072', 'Budi Hidayat', 'Karya Cendekia', 2024, 'Sejarah', 0, 0, 10),
+(73, 'BK-A31B72FBEE2911F1', 'Matematika Diskrit Jilid 073', 'Citra Setiawan', 'Pustaka Nusantara', 2021, 'Sejarah', 0, 0, 7),
+(74, 'BK-A31B76DAEE2911F1', 'Sejarah Indonesia Jilid 074', 'Andi Hidayat', 'Mitra Aksara', 2008, 'Sains', 0, 0, 10),
+(75, 'BK-A31B7AD5EE2911F1', 'Fisika Modern Jilid 075', 'Citra Permata', 'Tunas Bangsa', 2000, 'Sains', 0, 0, 6),
+(76, 'BK-A31B7EA2EE2911F1', 'Sejarah Indonesia Jilid 076', 'Fitri Permata', 'Cahaya Ilmu', 2014, 'Ekonomi', 0, 0, 3),
+(77, 'BK-A31B8291EE2911F1', 'Sastra Nusantara Jilid 077', 'Eko Utami', 'Bintang Literasi', 2009, 'Sains', 0, 0, 5),
+(78, 'BK-A31B864AEE2911F1', 'Basis Data Jilid 078', 'Gilang Hidayat', 'Cahaya Ilmu', 2012, 'Sejarah', 0, 0, 4),
+(79, 'BK-A31B89EDEE2911F1', 'Pemrograman Dasar Jilid 079', 'Gilang Saputra', 'Bintang Literasi', 2014, 'Teknologi', 0, 0, 6),
+(80, 'BK-A31B8D8BEE2911F1', 'Matematika Diskrit Jilid 080', 'Indra Setiawan', 'Cahaya Ilmu', 2002, 'Ekonomi', 0, 0, 2),
+(81, 'BK-A31B9132EE2911F1', 'Sastra Nusantara Jilid 081', 'Dewi Kusuma', 'Cahaya Ilmu', 2013, 'Sejarah', 0, 0, 10),
+(82, 'BK-A31B94C9EE2911F1', 'Sejarah Indonesia Jilid 082', 'Budi Hidayat', 'Karya Cendekia', 2000, 'Ekonomi', 0, 0, 5),
+(83, 'BK-A31B9899EE2911F1', 'Pemrograman Dasar Jilid 083', 'Eko Hidayat', 'Tunas Bangsa', 2002, 'Sejarah', 0, 0, 5),
+(84, 'BK-A31B9C2DEE2911F1', 'Ekonomi Mikro Jilid 084', 'Joko Hidayat', 'Cahaya Ilmu', 2022, 'Sastra', 0, 0, 10),
+(85, 'BK-A31B9FEAEE2911F1', 'Jaringan Komputer Jilid 085', 'Eko Permata', 'Mitra Aksara', 2005, 'Ekonomi', 0, 0, 4),
+(86, 'BK-A31BA37FEE2911F1', 'Matematika Diskrit Jilid 086', 'Dewi Santoso', 'Mitra Aksara', 2008, 'Sejarah', 0, 0, 2),
+(87, 'BK-A31BA70DEE2911F1', 'Sejarah Indonesia Jilid 087', 'Gilang Pratama', 'Bintang Literasi', 2017, 'Sastra', 0, 0, 10),
+(88, 'BK-A31BAAC2EE2911F1', 'Kecerdasan Buatan Jilid 088', 'Indra Lestari', 'Tunas Bangsa', 2002, 'Sastra', 0, 0, 6),
+(89, 'BK-A31BAEA8EE2911F1', 'Ekonomi Mikro Jilid 089', 'Eko Utami', 'Mitra Aksara', 2011, 'Teknologi', 0, 0, 5),
+(90, 'BK-A31BB25BEE2911F1', 'Jaringan Komputer Jilid 090', 'Eko Santoso', 'Karya Cendekia', 2012, 'Sains', 0, 0, 6),
+(91, 'BK-A31BB5F2EE2911F1', 'Pemrograman Dasar Jilid 091', 'Gilang Lestari', 'Tunas Bangsa', 2009, 'Ekonomi', 0, 0, 10),
+(92, 'BK-A31BB99AEE2911F1', 'Ekonomi Mikro Jilid 092', 'Gilang Kusuma', 'Cahaya Ilmu', 2005, 'Sains', 0, 0, 3),
+(93, 'BK-A31BBD41EE2911F1', 'Kecerdasan Buatan Jilid 093', 'Joko Hidayat', 'Bintang Literasi', 2009, 'Teknologi', 0, 0, 5),
+(94, 'BK-A31BC10EEE2911F1', 'Matematika Diskrit Jilid 094', 'Andi Saputra', 'Bintang Literasi', 2009, 'Teknologi', 0, 0, 6),
+(95, 'BK-A31BC4A2EE2911F1', 'Jaringan Komputer Jilid 095', 'Fitri Pratama', 'Karya Cendekia', 2011, 'Ekonomi', 0, 0, 5),
+(96, 'BK-A31BCA44EE2911F1', 'Basis Data Jilid 096', 'Dewi Kusuma', 'Pustaka Nusantara', 2017, 'Ekonomi', 0, 0, 6),
+(97, 'BK-A31BD0FAEE2911F1', 'Kecerdasan Buatan Jilid 097', 'Budi Hidayat', 'Karya Cendekia', 2004, 'Sejarah', 0, 0, 8),
+(98, 'BK-A31BD578EE2911F1', 'Ekonomi Mikro Jilid 098', 'Hana Setiawan', 'Karya Cendekia', 2021, 'Ekonomi', 0, 0, 7),
+(99, 'BK-A31BD95EEE2911F1', 'Sastra Nusantara Jilid 099', 'Andi Utami', 'Bintang Literasi', 2019, 'Ekonomi', 0, 0, 5),
+(100, 'BK-A31BDD2DEE2911F1', 'Pemrograman Dasar Jilid 100', 'Andi Lestari', 'Pustaka Nusantara', 2019, 'Sastra', 0, 0, 3),
+(128, '1', 'Test1', 'Ngarang', 'Terbitdewe', 2026, 'Gajelas', 0, 0, 1),
+(129, '600', 'Oek oek', 'Aziz', 'Aziz', 2021, 'Jj', 0, 0, 600),
+(130, '45', 'Prabowo hebat', 'Ri Indonesia', 'Airlangga', 2026, 'Fiksi', 0, 0, 50),
+(131, 'BK5865897', 'Islam ala prabowo', 'Yuni', 'Ukoo', 2028, 'Gsjd', 0, 0, 12);
 
 -- --------------------------------------------------------
 
@@ -549,15 +524,15 @@ INSERT INTO `buku` (`id_buku`, `kode_buku`, `judul`, `pengarang`, `penerbit`, `t
 --
 
 CREATE TABLE `mutasi_stok_buku` (
-  `id_mutasi` bigint(20) UNSIGNED NOT NULL,
+  `id_mutasi` bigint(20) NOT NULL,
   `tanggal` datetime NOT NULL DEFAULT current_timestamp(),
-  `id_buku` bigint(20) UNSIGNED NOT NULL,
+  `id_buku` bigint(20) NOT NULL,
   `jenis` enum('PENGADAAN','PINJAM','KEMBALI') NOT NULL,
   `jumlah` int(11) NOT NULL,
   `stok_sebelum` int(11) NOT NULL,
   `stok_sesudah` int(11) NOT NULL,
-  `id_pengadaan` bigint(20) UNSIGNED DEFAULT NULL,
-  `id_peminjaman` bigint(20) UNSIGNED DEFAULT NULL
+  `id_pengadaan` bigint(20) DEFAULT NULL,
+  `id_peminjaman` bigint(20) DEFAULT NULL
 ) ;
 
 --
@@ -565,10 +540,17 @@ CREATE TABLE `mutasi_stok_buku` (
 --
 
 INSERT INTO `mutasi_stok_buku` (`id_mutasi`, `tanggal`, `id_buku`, `jenis`, `jumlah`, `stok_sebelum`, `stok_sesudah`, `id_pengadaan`, `id_peminjaman`) VALUES
-(1, '2026-11-08 19:15:48', 2, 'PENGADAAN', 10, 0, 10, 1, NULL),
-(2, '2026-11-08 19:15:50', 3, 'PENGADAAN', 10, 0, 10, 2, NULL),
-(3, '2026-11-08 19:15:50', 3, 'PINJAM', 1, 10, 9, NULL, 1),
-(4, '2026-11-08 19:15:51', 3, 'KEMBALI', 1, 9, 10, NULL, 1);
+(1, '2026-12-02 15:23:25', 2, 'PENGADAAN', 10, 0, 10, 1, NULL),
+(2, '2026-12-02 15:23:26', 3, 'PENGADAAN', 10, 0, 10, 2, NULL),
+(3, '2026-12-02 15:23:26', 3, 'PINJAM', 1, 10, 9, NULL, 1),
+(4, '2026-12-02 15:23:26', 3, 'KEMBALI', 1, 9, 10, NULL, 1),
+(5, '2026-12-02 19:11:16', 3, 'PENGADAAN', 15, 10, 25, 3, NULL),
+(6, '2026-12-02 23:52:58', 3, 'PENGADAAN', 45, 30, 75, 4, NULL),
+(7, '2026-12-08 17:29:29', 3, 'PENGADAAN', 10, 75, 85, 5, NULL),
+(8, '2026-12-11 11:27:32', 3, 'PENGADAAN', 50, 85, 135, 6, NULL),
+(9, '2026-12-11 11:43:59', 3, 'PENGADAAN', 30, 130, 160, 7, NULL),
+(10, '2026-12-11 13:28:00', 3, 'PENGADAAN', 43, 160, 203, 8, NULL),
+(11, '2026-12-11 13:43:00', 34, 'PENGADAAN', 25, 0, 25, 9, NULL);
 
 -- --------------------------------------------------------
 
@@ -577,7 +559,7 @@ INSERT INTO `mutasi_stok_buku` (`id_mutasi`, `tanggal`, `id_buku`, `jenis`, `jum
 --
 
 CREATE TABLE `pemasok` (
-  `id_pemasok` bigint(20) UNSIGNED NOT NULL,
+  `id_pemasok` bigint(20) NOT NULL,
   `nama_pemasok` varchar(100) NOT NULL,
   `telepon` varchar(25) DEFAULT NULL,
   `alamat` varchar(255) DEFAULT NULL
@@ -588,106 +570,106 @@ CREATE TABLE `pemasok` (
 --
 
 INSERT INTO `pemasok` (`id_pemasok`, `nama_pemasok`, `telepon`, `alamat`) VALUES
-(1, 'PT Sumber Distribusi 001', '084841333846', 'Jl. Percetakan No. 172, Bekasi'),
-(2, 'UD Cahaya Utama 011', '083525280545', 'Jl. Industri No. 81, Bogor'),
-(3, 'CV Sumber Utama 021', '089795904559', 'Jl. Pelabuhan No. 72, Medan'),
-(4, 'UD Prima Jaya 031', '087393171375', 'Jl. Gatot Subroto No. 124, Bogor'),
-(5, 'PT Sumber Literasi 041', '086908842834', 'Jl. Ahmad Yani No. 56, Bogor'),
-(6, 'PT Sentosa Buku 051', '087095519767', 'Jl. Pelabuhan No. 14, Jakarta'),
-(7, 'UD Surya Distribusi 061', '083535684452', 'Jl. Pelabuhan No. 37, Bekasi'),
-(8, 'PT Sentosa Cendekia 071', '083969974623', 'Jl. Gatot Subroto No. 140, Bandung'),
-(9, 'CV Tunas Buku 081', '087622928263', 'Jl. Gatot Subroto No. 68, Bekasi'),
-(10, 'CV Cahaya Utama 091', '081729445300', 'Jl. Pelabuhan No. 105, Semarang'),
-(11, 'CV Sentosa Nusantara 002', '081167544425', 'Jl. Ahmad Yani No. 160, Medan'),
-(12, 'PT Sentosa Buku 012', '087511388228', 'Jl. Sudirman No. 124, Semarang'),
-(13, 'UD Karya Aksara 022', '085043646586', 'Jl. Gatot Subroto No. 7, Jakarta'),
-(14, 'PT Cahaya Pustaka 032', '089371698414', 'Jl. Sudirman No. 167, Bekasi'),
-(15, 'CV Berkah Aksara 042', '083777838473', 'Jl. Niaga No. 104, Bandung'),
-(16, 'CV Karya Distribusi 052', '087982817979', 'Jl. Ahmad Yani No. 136, Malang'),
-(17, 'UD Surya Nusantara 062', '088719907494', 'Jl. Sudirman No. 37, Surabaya'),
-(18, 'CV Surya Nusantara 072', '088658947300', 'Jl. Sudirman No. 44, Semarang'),
-(19, 'PT Cahaya Jaya 082', '082126075739', 'Jl. Niaga No. 68, Bandung'),
-(20, 'CV Cahaya Literasi 092', '085388030284', 'Jl. Raya No. 29, Tangerang'),
-(21, 'UD Berkah Distribusi 003', '080446994621', 'Jl. Veteran No. 103, Bogor'),
-(22, 'CV Prima Pustaka 013', '081573633431', 'Jl. Ahmad Yani No. 128, Bogor'),
-(23, 'CV Mitra Nusantara 023', '080491342181', 'Jl. Pelabuhan No. 57, Malang'),
-(24, 'UD Bintang Utama 033', '084569677584', 'Jl. Diponegoro No. 18, Semarang'),
-(25, 'CV Sentosa Aksara 043', '080488809925', 'Jl. Raya No. 129, Bandung'),
-(26, 'UD Cahaya Jaya 053', '083077845166', 'Jl. Pelabuhan No. 55, Jakarta'),
-(27, 'CV Bintang Pustaka 063', '081542684884', 'Jl. Diponegoro No. 122, Bandung'),
-(28, 'PT Berkah Distribusi 073', '081771106460', 'Jl. Sudirman No. 2, Bekasi'),
-(29, 'CV Cahaya Literasi 083', '086217790875', 'Jl. Diponegoro No. 68, Bogor'),
-(30, 'UD Tunas Pustaka 093', '083377752847', 'Jl. Gatot Subroto No. 138, Surabaya'),
-(31, 'UD Cahaya Jaya 004', '081240572008', 'Jl. Gatot Subroto No. 103, Surabaya'),
-(32, 'CV Cahaya Nusantara 014', '086680934994', 'Jl. Sudirman No. 102, Jakarta'),
-(33, 'CV Sumber Cendekia 024', '089806752921', 'Jl. Sudirman No. 8, Semarang'),
-(34, 'UD Mitra Literasi 034', '082191417750', 'Jl. Gatot Subroto No. 170, Bandung'),
-(35, 'PT Cahaya Cendekia 044', '089300747149', 'Jl. Pelabuhan No. 52, Jakarta'),
-(36, 'CV Surya Buku 054', '084278027922', 'Jl. Niaga No. 78, Bekasi'),
-(37, 'CV Mitra Literasi 064', '080826117490', 'Jl. Industri No. 31, Bekasi'),
-(38, 'PT Sumber Buku 074', '081098725023', 'Jl. Raya No. 52, Semarang'),
-(39, 'UD Cahaya Buku 084', '083975542256', 'Jl. Gatot Subroto No. 112, Bekasi'),
-(40, 'UD Cahaya Distribusi 094', '089277408457', 'Jl. Percetakan No. 90, Medan'),
-(41, 'PT Berkah Utama 005', '085134739517', 'Jl. Veteran No. 78, Malang'),
-(42, 'UD Karya Buku 015', '084377944063', 'Jl. Veteran No. 108, Bogor'),
-(43, 'PT Bintang Nusantara 025', '080095055522', 'Jl. Niaga No. 135, Malang'),
-(44, 'UD Karya Aksara 035', '080935093426', 'Jl. Ahmad Yani No. 164, Tangerang'),
-(45, 'CV Prima Literasi 045', '084847290948', 'Jl. Veteran No. 78, Jakarta'),
-(46, 'UD Tunas Utama 055', '080237754117', 'Jl. Sudirman No. 142, Solo'),
-(47, 'PT Cahaya Aksara 065', '080858604070', 'Jl. Gatot Subroto No. 79, Bogor'),
-(48, 'UD Berkah Buku 075', '084223611181', 'Jl. Industri No. 185, Bekasi'),
-(49, 'UD Berkah Utama 085', '087943936295', 'Jl. Percetakan No. 9, Semarang'),
-(50, 'UD Berkah Cendekia 095', '082150620345', 'Jl. Ahmad Yani No. 100, Jakarta'),
-(51, 'CV Karya Distribusi 006', '089307565325', 'Jl. Percetakan No. 106, Solo'),
-(52, 'CV Karya Pustaka 016', '089672229792', 'Jl. Diponegoro No. 86, Bandung'),
-(53, 'CV Surya Jaya 026', '084596840520', 'Jl. Pelabuhan No. 137, Bandung'),
-(54, 'UD Prima Nusantara 036', '083571561894', 'Jl. Veteran No. 118, Bandung'),
-(55, 'UD Prima Aksara 046', '088215042667', 'Jl. Pelabuhan No. 150, Semarang'),
-(56, 'UD Karya Distribusi 056', '080741895754', 'Jl. Industri No. 177, Semarang'),
-(57, 'PT Cahaya Jaya 066', '081172984029', 'Jl. Diponegoro No. 161, Bandung'),
-(58, 'PT Tunas Literasi 076', '085810624887', 'Jl. Raya No. 12, Bandung'),
-(59, 'UD Surya Literasi 086', '083804213808', 'Jl. Raya No. 83, Bandung'),
-(60, 'CV Karya Utama 096', '086229134990', 'Jl. Pelabuhan No. 53, Jakarta'),
-(61, 'CV Tunas Niaga 007', '086723024925', 'Jl. Diponegoro No. 34, Malang'),
-(62, 'PT Sumber Utama 017', '089085097423', 'Jl. Industri No. 126, Malang'),
-(63, 'UD Tunas Distribusi 027', '085337364231', 'Jl. Raya No. 28, Tangerang'),
-(64, 'UD Berkah Nusantara 037', '087629995930', 'Jl. Industri No. 164, Jakarta'),
-(65, 'UD Prima Literasi 047', '084231029873', 'Jl. Diponegoro No. 181, Tangerang'),
-(66, 'PT Sentosa Literasi 057', '081477326789', 'Jl. Raya No. 83, Malang'),
-(67, 'CV Tunas Literasi 067', '085153369219', 'Jl. Niaga No. 25, Surabaya'),
-(68, 'UD Tunas Jaya 077', '081840560838', 'Jl. Ahmad Yani No. 169, Bekasi'),
-(69, 'PT Bintang Jaya 087', '086102930387', 'Jl. Industri No. 38, Malang'),
-(70, 'PT Tunas Pustaka 097', '085215398534', 'Jl. Sudirman No. 62, Solo'),
-(71, 'PT Berkah Distribusi 008', '089355943574', 'Jl. Sudirman No. 155, Semarang'),
-(72, 'PT Surya Jaya 018', '087970437321', 'Jl. Veteran No. 109, Bogor'),
-(73, 'PT Prima Jaya 028', '081350192382', 'Jl. Diponegoro No. 164, Bandung'),
-(74, 'CV Cahaya Niaga 038', '085664296053', 'Jl. Raya No. 180, Bekasi'),
-(75, 'UD Berkah Pustaka 048', '080740707405', 'Jl. Percetakan No. 20, Bogor'),
-(76, 'PT Bintang Literasi 058', '087207961322', 'Jl. Percetakan No. 31, Malang'),
-(77, 'CV Mitra Niaga 068', '083464520586', 'Jl. Industri No. 21, Medan'),
-(78, 'UD Sentosa Utama 078', '084930913136', 'Jl. Industri No. 127, Jakarta'),
-(79, 'CV Prima Cendekia 088', '081684383472', 'Jl. Raya No. 89, Jakarta'),
-(80, 'UD Cahaya Nusantara 098', '088191396946', 'Jl. Percetakan No. 125, Medan'),
-(81, 'CV Tunas Aksara 009', '082354683598', 'Jl. Raya No. 33, Tangerang'),
-(82, 'UD Surya Literasi 019', '080058264043', 'Jl. Sudirman No. 167, Medan'),
-(83, 'UD Karya Utama 029', '081214389289', 'Jl. Niaga No. 99, Malang'),
-(84, 'PT Berkah Utama 039', '081483818321', 'Jl. Raya No. 34, Solo'),
-(85, 'UD Tunas Buku 049', '089797622849', 'Jl. Gatot Subroto No. 11, Solo'),
-(86, 'PT Mitra Aksara 059', '088988967890', 'Jl. Gatot Subroto No. 167, Jakarta'),
-(87, 'UD Surya Jaya 069', '086374805882', 'Jl. Niaga No. 173, Solo'),
-(88, 'CV Tunas Distribusi 079', '085209575290', 'Jl. Raya No. 38, Solo'),
-(89, 'UD Tunas Nusantara 089', '085760573815', 'Jl. Industri No. 104, Medan'),
-(90, 'UD Mitra Cendekia 099', '089134585605', 'Jl. Percetakan No. 86, Medan'),
-(91, 'UD Sumber Jaya 010', '081492733267', 'Jl. Gatot Subroto No. 72, Bekasi'),
-(92, 'CV Tunas Aksara 020', '081750872630', 'Jl. Industri No. 167, Malang'),
-(93, 'PT Prima Pustaka 030', '082977236046', 'Jl. Sudirman No. 188, Malang'),
-(94, 'PT Tunas Literasi 040', '084279524594', 'Jl. Ahmad Yani No. 164, Tangerang'),
-(95, 'CV Prima Buku 050', '081211546986', 'Jl. Pelabuhan No. 131, Jakarta'),
-(96, 'PT Prima Buku 060', '081977898573', 'Jl. Gatot Subroto No. 24, Semarang'),
-(97, 'CV Sumber Literasi 070', '086875008695', 'Jl. Ahmad Yani No. 33, Surabaya'),
-(98, 'UD Tunas Nusantara 080', '086455973681', 'Jl. Percetakan No. 110, Solo'),
-(99, 'CV Surya Utama 090', '084725075005', 'Jl. Veteran No. 34, Jakarta'),
-(100, 'UD Surya Nusantara 100', '088966297608', 'Jl. Gatot Subroto No. 188, Bekasi');
+(1, 'PT Prima Nusantara 001', '082368511606', 'Jl. Pelabuhan No. 74, Bekasi'),
+(2, 'UD Surya Pustaka 002', '087622899932', 'Jl. Ahmad Yani No. 43, Semarang'),
+(3, 'PT Tunas Pustaka 003', '083355491434', 'Jl. Diponegoro No. 94, Surabaya'),
+(4, 'UD Cahaya Cendekia 004', '080419187657', 'Jl. Ahmad Yani No. 74, Bandung'),
+(5, 'CV Tunas Distribusi 005', '087466951652', 'Jl. Raya No. 103, Bekasi'),
+(6, 'PT Karya Literasi 006', '088359192962', 'Jl. Diponegoro No. 194, Bogor'),
+(7, 'UD Mitra Buku 007', '087548286372', 'Jl. Diponegoro No. 25, Bekasi'),
+(8, 'CV Bintang Aksara 008', '084412108822', 'Jl. Raya No. 106, Bekasi'),
+(9, 'PT Sentosa Buku 009', '084536812561', 'Jl. Percetakan No. 182, Bogor'),
+(10, 'PT Prima Utama 010', '088392706996', 'Jl. Diponegoro No. 154, Solo'),
+(11, 'UD Prima Buku 011', '080863179295', 'Jl. Percetakan No. 188, Malang'),
+(12, 'PT Berkah Buku 012', '084268174026', 'Jl. Industri No. 31, Bekasi'),
+(13, 'PT Sentosa Aksara 013', '084726391932', 'Jl. Diponegoro No. 181, Bekasi'),
+(14, 'UD Tunas Buku 014', '089642845224', 'Jl. Gatot Subroto No. 181, Surabaya'),
+(15, 'CV Surya Niaga 015', '081277410938', 'Jl. Ahmad Yani No. 23, Solo'),
+(16, 'UD Berkah Pustaka 016', '080810894110', 'Jl. Percetakan No. 52, Semarang'),
+(17, 'PT Surya Aksara 017', '087773671809', 'Jl. Industri No. 188, Bekasi'),
+(18, 'UD Cahaya Niaga 018', '086691055592', 'Jl. Diponegoro No. 47, Surabaya'),
+(19, 'CV Prima Buku 019', '088260433485', 'Jl. Veteran No. 100, Medan'),
+(20, 'UD Prima Cendekia 020', '087805472452', 'Jl. Sudirman No. 90, Bekasi'),
+(21, 'CV Tunas Buku 021', '082864987741', 'Jl. Niaga No. 23, Malang'),
+(22, 'CV Sentosa Cendekia 022', '087929737519', 'Jl. Diponegoro No. 137, Bekasi'),
+(23, 'UD Prima Niaga 023', '085762497005', 'Jl. Percetakan No. 56, Bogor'),
+(24, 'PT Mitra Niaga 024', '082652506784', 'Jl. Diponegoro No. 90, Surabaya'),
+(25, 'PT Surya Pustaka 025', '084124510683', 'Jl. Ahmad Yani No. 25, Jakarta'),
+(26, 'CV Mitra Utama 026', '088739588035', 'Jl. Gatot Subroto No. 49, Solo'),
+(27, 'UD Mitra Pustaka 027', '084154177004', 'Jl. Veteran No. 141, Bekasi'),
+(28, 'CV Surya Jaya 028', '086331795739', 'Jl. Percetakan No. 100, Tangerang'),
+(29, 'UD Bintang Cendekia 029', '084505272381', 'Jl. Ahmad Yani No. 173, Bogor'),
+(30, 'PT Berkah Buku 030', '088832813742', 'Jl. Niaga No. 189, Semarang'),
+(31, 'UD Surya Buku 031', '086956257714', 'Jl. Percetakan No. 17, Bogor'),
+(32, 'PT Prima Pustaka 032', '083260968665', 'Jl. Diponegoro No. 10, Medan'),
+(33, 'PT Tunas Utama 033', '087421517630', 'Jl. Percetakan No. 34, Jakarta'),
+(34, 'CV Surya Literasi 034', '082808147997', 'Jl. Ahmad Yani No. 91, Tangerang'),
+(35, 'PT Prima Distribusi 035', '085629730928', 'Jl. Sudirman No. 2, Medan'),
+(36, 'PT Sumber Aksara 036', '088391047463', 'Jl. Sudirman No. 38, Semarang'),
+(37, 'UD Bintang Utama 037', '085337161352', 'Jl. Industri No. 95, Semarang'),
+(38, 'PT Mitra Utama 038', '089977640314', 'Jl. Pelabuhan No. 7, Malang'),
+(39, 'CV Cahaya Distribusi 039', '087104615976', 'Jl. Raya No. 111, Bogor'),
+(40, 'PT Sumber Aksara 040', '080447582779', 'Jl. Pelabuhan No. 6, Solo'),
+(41, 'PT Berkah Utama 041', '083460383744', 'Jl. Percetakan No. 42, Surabaya'),
+(42, 'UD Mitra Cendekia 042', '086922320851', 'Jl. Niaga No. 123, Tangerang'),
+(43, 'CV Bintang Cendekia 043', '086119308337', 'Jl. Diponegoro No. 80, Jakarta'),
+(44, 'PT Berkah Literasi 044', '088606178479', 'Jl. Ahmad Yani No. 161, Semarang'),
+(45, 'CV Berkah Distribusi 045', '088783776721', 'Jl. Percetakan No. 136, Bekasi'),
+(46, 'UD Sumber Literasi 046', '089318770421', 'Jl. Industri No. 111, Bekasi'),
+(47, 'PT Bintang Pustaka 047', '088914375322', 'Jl. Pelabuhan No. 92, Jakarta'),
+(48, 'UD Prima Aksara 048', '086874997380', 'Jl. Gatot Subroto No. 176, Jakarta'),
+(49, 'CV Prima Utama 049', '086072351323', 'Jl. Diponegoro No. 67, Bogor'),
+(50, 'UD Mitra Utama 050', '089941337536', 'Jl. Raya No. 189, Bekasi'),
+(51, 'UD Sumber Jaya 051', '087996821708', 'Jl. Niaga No. 69, Surabaya'),
+(52, 'PT Karya Literasi 052', '081519289567', 'Jl. Niaga No. 89, Tangerang'),
+(53, 'PT Berkah Aksara 053', '085160285676', 'Jl. Gatot Subroto No. 28, Medan'),
+(54, 'UD Berkah Niaga 054', '088921844893', 'Jl. Ahmad Yani No. 107, Bandung'),
+(55, 'PT Bintang Distribusi 055', '085437748884', 'Jl. Diponegoro No. 90, Semarang'),
+(56, 'CV Tunas Literasi 056', '085666222922', 'Jl. Percetakan No. 129, Medan'),
+(57, 'PT Berkah Buku 057', '083867799978', 'Jl. Ahmad Yani No. 194, Semarang'),
+(58, 'UD Surya Utama 058', '088256603664', 'Jl. Pelabuhan No. 179, Jakarta'),
+(59, 'CV Prima Jaya 059', '087692212450', 'Jl. Industri No. 157, Solo'),
+(60, 'UD Bintang Literasi 060', '088676479681', 'Jl. Ahmad Yani No. 144, Malang'),
+(61, 'UD Mitra Aksara 061', '088416781377', 'Jl. Pelabuhan No. 133, Jakarta'),
+(62, 'PT Sumber Pustaka 062', '084762167692', 'Jl. Raya No. 70, Tangerang'),
+(63, 'PT Cahaya Literasi 063', '083495701396', 'Jl. Pelabuhan No. 37, Bekasi'),
+(64, 'PT Tunas Distribusi 064', '085273602842', 'Jl. Pelabuhan No. 115, Bekasi'),
+(65, 'PT Sumber Jaya 065', '080634382926', 'Jl. Pelabuhan No. 20, Bandung'),
+(66, 'PT Berkah Pustaka 066', '088464111172', 'Jl. Percetakan No. 145, Solo'),
+(67, 'PT Mitra Cendekia 067', '085167813128', 'Jl. Raya No. 51, Bandung'),
+(68, 'PT Mitra Literasi 068', '086134071923', 'Jl. Pelabuhan No. 123, Bekasi'),
+(69, 'PT Karya Nusantara 069', '088834288920', 'Jl. Sudirman No. 10, Tangerang'),
+(70, 'UD Tunas Nusantara 070', '085051385681', 'Jl. Diponegoro No. 194, Bogor'),
+(71, 'UD Sumber Niaga 071', '087503876031', 'Jl. Industri No. 2, Solo'),
+(72, 'CV Prima Nusantara 072', '085962284147', 'Jl. Industri No. 50, Surabaya'),
+(73, 'CV Mitra Jaya 073', '089199490788', 'Jl. Sudirman No. 20, Bogor'),
+(74, 'CV Prima Niaga 074', '082588270476', 'Jl. Gatot Subroto No. 11, Malang'),
+(75, 'CV Prima Literasi 075', '083446729288', 'Jl. Raya No. 151, Tangerang'),
+(76, 'PT Tunas Buku 076', '082403419085', 'Jl. Veteran No. 48, Surabaya'),
+(77, 'CV Berkah Buku 077', '087368886654', 'Jl. Raya No. 154, Tangerang'),
+(78, 'UD Tunas Buku 078', '081180284080', 'Jl. Raya No. 31, Solo'),
+(79, 'UD Karya Jaya 079', '081909417334', 'Jl. Niaga No. 196, Bekasi'),
+(80, 'UD Surya Buku 080', '085366764176', 'Jl. Diponegoro No. 139, Medan'),
+(81, 'CV Cahaya Jaya 081', '083607835000', 'Jl. Gatot Subroto No. 130, Jakarta'),
+(82, 'PT Cahaya Distribusi 082', '084829141781', 'Jl. Percetakan No. 122, Semarang'),
+(83, 'PT Karya Niaga 083', '089388918363', 'Jl. Industri No. 80, Solo'),
+(84, 'PT Tunas Niaga 084', '083090568178', 'Jl. Industri No. 54, Surabaya'),
+(85, 'PT Sentosa Cendekia 085', '084407369321', 'Jl. Veteran No. 118, Malang'),
+(86, 'PT Sumber Cendekia 086', '084154439227', 'Jl. Sudirman No. 146, Solo'),
+(87, 'PT Bintang Niaga 087', '088054128110', 'Jl. Raya No. 105, Medan'),
+(88, 'CV Sentosa Pustaka 088', '082217184260', 'Jl. Industri No. 111, Tangerang'),
+(89, 'CV Karya Distribusi 089', '085845779931', 'Jl. Ahmad Yani No. 58, Jakarta'),
+(90, 'PT Sentosa Nusantara 090', '080046757990', 'Jl. Percetakan No. 200, Semarang'),
+(91, 'UD Berkah Niaga 091', '082013941846', 'Jl. Percetakan No. 135, Tangerang'),
+(92, 'UD Mitra Utama 092', '088430120962', 'Jl. Sudirman No. 93, Bekasi'),
+(93, 'PT Karya Pustaka 093', '089969771681', 'Jl. Ahmad Yani No. 77, Surabaya'),
+(94, 'PT Karya Pustaka 094', '087948933754', 'Jl. Veteran No. 45, Semarang'),
+(95, 'PT Cahaya Jaya 095', '081753207158', 'Jl. Ahmad Yani No. 171, Tangerang'),
+(96, 'CV Cahaya Distribusi 096', '087011050253', 'Jl. Percetakan No. 50, Medan'),
+(97, 'CV Surya Niaga 097', '082470827905', 'Jl. Sudirman No. 191, Bandung'),
+(98, 'UD Tunas Pustaka 098', '082796786243', 'Jl. Pelabuhan No. 88, Solo'),
+(99, 'UD Surya Pustaka 099', '082555477165', 'Jl. Niaga No. 160, Tangerang'),
+(100, 'UD Prima Jaya 100', '080740199965', 'Jl. Percetakan No. 30, Malang');
 
 -- --------------------------------------------------------
 
@@ -696,12 +678,12 @@ INSERT INTO `pemasok` (`id_pemasok`, `nama_pemasok`, `telepon`, `alamat`) VALUES
 --
 
 CREATE TABLE `peminjaman` (
-  `id_peminjaman` bigint(20) UNSIGNED NOT NULL,
+  `id_peminjaman` bigint(20) NOT NULL,
   `tanggal_pinjam` datetime NOT NULL DEFAULT current_timestamp(),
   `tanggal_jatuh_tempo` datetime NOT NULL,
   `tanggal_kembali` datetime DEFAULT NULL,
-  `id_anggota` bigint(20) UNSIGNED NOT NULL,
-  `id_buku` bigint(20) UNSIGNED NOT NULL,
+  `id_anggota` bigint(20) NOT NULL,
+  `id_buku` bigint(20) NOT NULL,
   `status` enum('DIPINJAM','DIKEMBALIKAN') NOT NULL DEFAULT 'DIPINJAM',
   `denda` decimal(15,2) NOT NULL DEFAULT 0.00
 ) ;
@@ -711,7 +693,7 @@ CREATE TABLE `peminjaman` (
 --
 
 INSERT INTO `peminjaman` (`id_peminjaman`, `tanggal_pinjam`, `tanggal_jatuh_tempo`, `tanggal_kembali`, `id_anggota`, `id_buku`, `status`, `denda`) VALUES
-(1, '2026-11-08 19:15:50', '2026-11-15 19:15:50', '2026-11-08 19:15:51', 5, 3, 'DIKEMBALIKAN', 0.00);
+(1, '2026-12-02 15:23:26', '2026-12-09 15:23:26', '2026-12-02 15:23:26', 5, 3, 'DIKEMBALIKAN', 0.00);
 
 -- --------------------------------------------------------
 
@@ -720,10 +702,10 @@ INSERT INTO `peminjaman` (`id_peminjaman`, `tanggal_pinjam`, `tanggal_jatuh_temp
 --
 
 CREATE TABLE `pengadaan` (
-  `id_pengadaan` bigint(20) UNSIGNED NOT NULL,
+  `id_pengadaan` bigint(20) NOT NULL,
   `tanggal` datetime NOT NULL DEFAULT current_timestamp(),
-  `id_pemasok` bigint(20) UNSIGNED NOT NULL,
-  `id_buku` bigint(20) UNSIGNED NOT NULL,
+  `id_pemasok` bigint(20) NOT NULL,
+  `id_buku` bigint(20) NOT NULL,
   `jumlah` int(11) NOT NULL,
   `harga_beli` decimal(15,2) NOT NULL,
   `total` decimal(25,2) GENERATED ALWAYS AS (`jumlah` * `harga_beli`) STORED
@@ -734,8 +716,15 @@ CREATE TABLE `pengadaan` (
 --
 
 INSERT INTO `pengadaan` (`id_pengadaan`, `tanggal`, `id_pemasok`, `id_buku`, `jumlah`, `harga_beli`) VALUES
-(1, '2026-11-08 19:15:48', 2, 2, 10, 85000.00),
-(2, '2026-11-08 19:15:50', 2, 3, 10, 85000.00);
+(1, '2026-12-02 15:23:25', 2, 2, 10, 85000.00),
+(2, '2026-12-02 15:23:26', 2, 3, 10, 85000.00),
+(3, '2026-12-02 19:11:16', 3, 3, 15, 7000.00),
+(4, '2026-12-02 23:52:58', 3, 3, 45, 50000.00),
+(5, '2026-12-08 17:29:29', 3, 3, 10, 15000.00),
+(6, '2026-12-11 11:27:32', 3, 3, 50, 76000.00),
+(7, '2026-12-11 11:43:59', 3, 3, 30, 78000.00),
+(8, '2026-12-11 13:28:00', 3, 3, 43, 76000.00),
+(9, '2026-12-11 13:43:00', 23, 34, 25, 76000.00);
 
 --
 -- Triggers `pengadaan`
@@ -907,37 +896,37 @@ ALTER TABLE `pengadaan`
 -- AUTO_INCREMENT for table `anggota`
 --
 ALTER TABLE `anggota`
-  MODIFY `id_anggota` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=101;
+  MODIFY `id_anggota` bigint(20) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=103;
 
 --
 -- AUTO_INCREMENT for table `buku`
 --
 ALTER TABLE `buku`
-  MODIFY `id_buku` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_buku` bigint(20) NOT NULL AUTO_INCREMENT;
 
 --
 -- AUTO_INCREMENT for table `mutasi_stok_buku`
 --
 ALTER TABLE `mutasi_stok_buku`
-  MODIFY `id_mutasi` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_mutasi` bigint(20) NOT NULL AUTO_INCREMENT;
 
 --
 -- AUTO_INCREMENT for table `pemasok`
 --
 ALTER TABLE `pemasok`
-  MODIFY `id_pemasok` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=101;
+  MODIFY `id_pemasok` bigint(20) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=101;
 
 --
 -- AUTO_INCREMENT for table `peminjaman`
 --
 ALTER TABLE `peminjaman`
-  MODIFY `id_peminjaman` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_peminjaman` bigint(20) NOT NULL AUTO_INCREMENT;
 
 --
 -- AUTO_INCREMENT for table `pengadaan`
 --
 ALTER TABLE `pengadaan`
-  MODIFY `id_pengadaan` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_pengadaan` bigint(20) NOT NULL AUTO_INCREMENT;
 
 --
 -- Constraints for dumped tables

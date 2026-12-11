@@ -187,8 +187,8 @@ final class Router
             '/update - Ubah data',
             '/delete - Hapus data',
             '/read - Lihat dan cari data',
-            '/trigger - Jalankan menu trigger pengadaan',
-            '/start - Tampilkan bantuan ini',
+            '/trigger - Jalankan menu trigger',
+            '/start - Tampilkan bantuan',
             '',
             'Untuk membatalkan proses yang sedang berjalan, kirim perintah lain (misalnya /read).',
         ]);

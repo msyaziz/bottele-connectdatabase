@@ -16,6 +16,7 @@ require_once __DIR__ . '/Handlers/InsertHandler.php';
 require_once __DIR__ . '/Handlers/UpdateHandler.php';
 require_once __DIR__ . '/Handlers/DeleteHandler.php';
 require_once __DIR__ . '/Handlers/ReadHandler.php';
+require_once __DIR__ . '/Handlers/TriggerHandler.php';
 
 ini_set('display_errors', '0');
 error_reporting(E_ALL);

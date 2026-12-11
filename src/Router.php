@@ -83,6 +83,7 @@ final class Router
                 'update' => UpdateHandler::start($userId, $chatId),
                 'delete' => DeleteHandler::start($userId, $chatId),
                 'read' => ReadHandler::start($userId, $chatId),
+                'trigger', 'trigerr' => TriggerHandler::start($userId, $chatId),
                 default => self::sendHelp($chatId),
             };
             return;
@@ -102,6 +103,7 @@ final class Router
                 'update' => UpdateHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
                 'delete' => DeleteHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
                 'read' => ReadHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
+                'trigger' => TriggerHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
                 default => Telegram::send($chatId, 'Tombol sudah kedaluwarsa. Ulangi perintah.'),
             };
             return;
@@ -116,6 +118,7 @@ final class Router
                     'update' => UpdateHandler::text($userId, $chatId, $state, $text),
                     'delete' => DeleteHandler::text($userId, $chatId, $state, $text),
                     'read' => ReadHandler::text($userId, $chatId, $state, $text),
+                    'trigger' => TriggerHandler::text($userId, $chatId, $state, $text),
                     default => self::sendHelp($chatId),
                 };
                 return;
@@ -184,6 +187,7 @@ final class Router
             '/update - Ubah data',
             '/delete - Hapus data',
             '/read - Lihat dan cari data',
+            '/trigger - Jalankan menu trigger pengadaan',
             '/start - Tampilkan bantuan ini',
             '',
             'Untuk membatalkan proses yang sedang berjalan, kirim perintah lain (misalnya /read).',

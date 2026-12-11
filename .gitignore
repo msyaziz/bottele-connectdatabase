@@ -3,5 +3,3 @@ storage/cache/*
 !storage/cache/.gitkeep
 storage/logs/*
 !storage/logs/.gitkeep
-database/*.sql
-!database/001_constraints.sql

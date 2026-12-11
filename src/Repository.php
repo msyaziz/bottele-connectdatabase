@@ -184,6 +184,16 @@ final class Repository
         return is_array($row) ? $row : null;
     }
 
+    public static function findMutasiByPengadaan(int $pengadaanId): ?array
+    {
+        $stmt = Database::pdo()->prepare(
+            'SELECT * FROM `mutasi_stok_buku` WHERE `id_pengadaan` = ? LIMIT 1'
+        );
+        $stmt->execute([$pengadaanId]);
+        $row = $stmt->fetch();
+        return is_array($row) ? $row : null;
+    }
+
     private static function tableDef(string $t): array
     {
         $tables = self::tables();

@@ -15,7 +15,8 @@ $res = Telegram::call('setMyCommands', [
         ['command' => 'insert', 'description' => 'Tambah data baru'],
         ['command' => 'update', 'description' => 'Ubah data'],
         ['command' => 'delete', 'description' => 'Hapus data'],
-        ['command' => 'read',   'description' => 'Lihat dan cari data'],
+        ['command' => 'read',    'description' => 'Lihat dan cari data'],
+        ['command' => 'trigger', 'description' => 'Jalankan menu trigger '],
     ],
 ]);
 

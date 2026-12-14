@@ -84,7 +84,7 @@ final class Router
                 'delete' => DeleteHandler::start($userId, $chatId),
                 'read' => ReadHandler::start($userId, $chatId),
                 'trigger', 'trigerr' => TriggerHandler::start($userId, $chatId),
-                default => self::sendHelp($chatId),
+                default => self::sendMainMenu($userId, $chatId),
             };
             return;
         }
@@ -99,6 +99,7 @@ final class Router
                 return;
             }
             match ($state['action'] ?? '') {
+                'menu' => self::handleMenuCallback($userId, $chatId, $parts[0], $parts[2]),
                 'insert' => InsertHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
                 'update' => UpdateHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
                 'delete' => DeleteHandler::callback($userId, $chatId, $state, $parts[0], $parts[2]),
@@ -119,14 +120,14 @@ final class Router
                     'delete' => DeleteHandler::text($userId, $chatId, $state, $text),
                     'read' => ReadHandler::text($userId, $chatId, $state, $text),
                     'trigger' => TriggerHandler::text($userId, $chatId, $state, $text),
-                    default => self::sendHelp($chatId),
+                    default => self::sendMainMenu($userId, $chatId),
                 };
                 return;
             }
         }
 
-        // 4. Selain itu: kirim bantuan.
-        self::sendHelp($chatId);
+        // 4. Selain itu: kirim menu utama.
+        self::sendMainMenu($userId, $chatId);
     }
 
     public static function userName(): string
@@ -177,22 +178,73 @@ final class Router
         return ErrorMapper::message($e);
     }
 
-    private static function sendHelp(int $chatId): void
+    private static function sendMainMenu(int $userId, int $chatId, ?string $customText = null): void
     {
-        $text = implode("\n", [
+        $sid = self::newSid();
+        StateStore::put($userId, [
+            'sid' => $sid,
+            'action' => 'menu',
+            'table' => null,
+            'step' => 'pick_menu',
+            'field' => null,
+            'id' => null,
+            'data' => [],
+            'query' => null,
+        ]);
+
+        $text = $customText ?? implode("\n", [
             'Bot Pengelola Database Perpustakaan',
             '',
-            'Perintah yang tersedia:',
-            '/insert - Tambah data baru',
-            '/update - Ubah data',
-            '/delete - Hapus data',
-            '/read - Lihat dan cari data',
-            '/trigger - Jalankan menu trigger',
-            '/start - Tampilkan bantuan',
-            '',
-            'Untuk membatalkan proses yang sedang berjalan, kirim perintah lain (misalnya /read).',
+            'Silakan pilih menu di bawah ini:',
         ]);
-        Telegram::send($chatId, $text);
+
+        $buttons = [
+            [
+                ['text' => '➕ Tambah Data', 'callback_data' => "m:{$sid}:insert"],
+                ['text' => '✏️ Ubah Data', 'callback_data' => "m:{$sid}:update"],
+            ],
+            [
+                ['text' => '🗑️ Hapus Data', 'callback_data' => "m:{$sid}:delete"],
+                ['text' => '📖 Lihat & Cari', 'callback_data' => "m:{$sid}:read"],
+            ],
+            [
+                ['text' => '⚡ Trigger DB', 'callback_data' => "m:{$sid}:trigger"],
+                ['text' => 'ℹ️ Bantuan', 'callback_data' => "m:{$sid}:help"],
+            ],
+        ];
+
+        Telegram::send($chatId, $text, $buttons);
+    }
+
+    private static function handleMenuCallback(int $userId, int $chatId, string $type, string $value): void
+    {
+        if ($type !== 'm') {
+            Telegram::send($chatId, 'Pilihan tombol tidak sesuai langkah saat ini.');
+            return;
+        }
+
+        StateStore::clear($userId);
+
+        match ($value) {
+            'insert' => InsertHandler::start($userId, $chatId),
+            'update' => UpdateHandler::start($userId, $chatId),
+            'delete' => DeleteHandler::start($userId, $chatId),
+            'read' => ReadHandler::start($userId, $chatId),
+            'trigger' => TriggerHandler::start($userId, $chatId),
+            'help' => self::sendMainMenu(
+                $userId,
+                $chatId,
+                implode("\n", [
+                    'Panduan Singkat Bot Perpustakaan',
+                    '',
+                    '• Tekan salah satu tombol menu di bawah untuk mulai.',
+                    '• Untuk membatalkan proses yang sedang berjalan, kirim /start atau perintah lain.',
+                    '',
+                    'Silakan pilih menu:',
+                ])
+            ),
+            default => self::sendMainMenu($userId, $chatId),
+        };
     }
 
     private static function extractCommand(string $text): string

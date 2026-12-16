@@ -31,6 +31,66 @@ final class Logger
         self::writeLine('aktivitas-' . date('Y-m-d') . '.log', $sanitized);
     }
 
+    public static function triggerPerformance(array $entry): void
+    {
+        $fp = null;
+        $locked = false;
+
+        try {
+            $dir = dirname(__DIR__) . '/storage/logs';
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0750, true);
+            }
+
+            $path = $dir . '/trigger_performance.csv';
+            $fp = @fopen($path, 'c+');
+            if ($fp === false) {
+                return;
+            }
+
+            if (!flock($fp, LOCK_EX)) {
+                return;
+            }
+            $locked = true;
+
+            $stat = fstat($fp);
+            $isEmpty = $stat === false || (int) ($stat['size'] ?? 0) === 0;
+            if ($isEmpty) {
+                fputcsv($fp, [
+                    'timestamp',
+                    'update_id',
+                    'operation',
+                    'status',
+                    'execution_time_ms',
+                    'transaction_time_ms',
+                ], ',', '"', '');
+            } else {
+                fseek($fp, 0, SEEK_END);
+            }
+
+            $execMs = $entry['execution_time_ms'] ?? null;
+            $txMs = $entry['transaction_time_ms'] ?? null;
+
+            fputcsv($fp, [
+                (string) ($entry['timestamp'] ?? date('Y-m-d H:i:s')),
+                (string) ($entry['update_id'] ?? ''),
+                (string) ($entry['operation'] ?? ''),
+                (string) ($entry['status'] ?? ''),
+                $execMs !== null ? number_format((float) $execMs, 3, '.', '') : '',
+                $txMs !== null ? number_format((float) $txMs, 3, '.', '') : '',
+            ], ',', '"', '');
+            fflush($fp);
+        } catch (Throwable) {
+        } finally {
+            if ($locked && is_resource($fp)) {
+                @flock($fp, LOCK_UN);
+            }
+            if (is_resource($fp)) {
+                @fclose($fp);
+            }
+        }
+    }
+
     private static function writeLine(string $filename, array $payload): void
     {
         $dir = dirname(__DIR__) . '/storage/logs';

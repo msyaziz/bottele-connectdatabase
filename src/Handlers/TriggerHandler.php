@@ -420,22 +420,48 @@ final class TriggerHandler
         $triggerName = self::TRIGGERS[$mode]['name'];
         $params = $state['data']['params'] ?? [];
         $recordId = $state['id'] !== null ? (int) $state['id'] : null;
+        $operation = match ($mode) {
+            'tambah' => 'INSERT',
+            'ubah' => 'UPDATE',
+            default => 'DELETE',
+        };
+        $txStart = null;
+        $execStart = null;
+        $executionMs = null;
+        $transactionMs = null;
+
+        $logPerf = static function (string $status) use ($operation, &$executionMs, &$transactionMs): void {
+            Logger::triggerPerformance([
+                'update_id' => Router::updateId(),
+                'operation' => $operation,
+                'status' => $status,
+                'execution_time_ms' => $executionMs,
+                'transaction_time_ms' => $transactionMs,
+            ]);
+        };
 
         try {
             if ($mode === 'tambah') {
                 $bookId = (int) $params['id_buku'];
+                $txStart = hrtime(true);
                 Repository::beginTransaction();
                 $bookBefore = Repository::lockBookStock($bookId);
                 if ($bookBefore === null) {
                     Repository::rollBack();
+                    $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
+                    $txStart = null;
                     throw new RuntimeException('Buku tidak ditemukan saat menjalankan trigger');
                 }
+                $execStart = hrtime(true);
                 $newId = Repository::insert('pengadaan', $params);
+                $executionMs = (hrtime(true) - $execStart) / 1_000_000;
                 $pgAfter = Repository::find('pengadaan', $newId);
                 $bookAfter = Repository::lockBookStock($bookId);
                 $mutasi = Repository::findMutasiByPengadaan($newId);
                 Repository::commit();
+                $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
 
+                $logPerf('berhasil');
                 Logger::activity([
                     'telegram_id' => $userId,
                     'nama' => Router::userName(),
@@ -483,20 +509,26 @@ final class TriggerHandler
                 $newJumlah = (int) $params['jumlah'];
                 $old = Repository::find('pengadaan', $id);
                 if ($old === null) {
+                    $logPerf('gagal');
                     StateStore::clear($userId);
                     Telegram::send($chatId, "❌ Data pengadaan #$id tidak ditemukan.");
                     return;
                 }
 
                 $bookId = (int) $old['id_buku'];
+                $txStart = hrtime(true);
                 Repository::beginTransaction();
                 $bookBefore = Repository::lockBookStock($bookId);
+                $execStart = hrtime(true);
                 Repository::update('pengadaan', $id, 'jumlah', $newJumlah);
+                $executionMs = (hrtime(true) - $execStart) / 1_000_000;
                 $pgAfter = Repository::find('pengadaan', $id);
                 $bookAfter = Repository::lockBookStock($bookId);
                 $mutasi = Repository::findMutasiByPengadaan($id);
                 Repository::commit();
+                $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
 
+                $logPerf('berhasil');
                 Logger::activity([
                     'telegram_id' => $userId,
                     'nama' => Router::userName(),
@@ -545,19 +577,25 @@ final class TriggerHandler
             $id = (int) $state['id'];
             $old = Repository::find('pengadaan', $id);
             if ($old === null) {
+                $logPerf('gagal');
                 StateStore::clear($userId);
                 Telegram::send($chatId, "❌ Data pengadaan #$id tidak ditemukan.");
                 return;
             }
 
             $bookId = (int) $old['id_buku'];
+            $txStart = hrtime(true);
             Repository::beginTransaction();
             $bookBefore = Repository::lockBookStock($bookId);
             $mutasiBefore = Repository::findMutasiByPengadaan($id);
+            $execStart = hrtime(true);
             Repository::delete('pengadaan', $id);
+            $executionMs = (hrtime(true) - $execStart) / 1_000_000;
             $bookAfter = Repository::lockBookStock($bookId);
             Repository::commit();
+            $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
 
+            $logPerf('berhasil');
             Logger::activity([
                 'telegram_id' => $userId,
                 'nama' => Router::userName(),
@@ -594,7 +632,15 @@ final class TriggerHandler
                 ]
             ));
         } catch (PDOException $e) {
+            if ($execStart !== null && $executionMs === null) {
+                $executionMs = (hrtime(true) - $execStart) / 1_000_000;
+            }
             Repository::rollBack();
+            if ($txStart !== null && $transactionMs === null) {
+                $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
+            }
+            $logPerf(ErrorMapper::isExpectedUserError($e) ? 'ditolak' : 'gagal');
+
             $errMsg = Router::handleDbError($e, 'trigger', 'pengadaan');
             $aksiLog = match ($mode) {
                 'tambah' => 'insert',
@@ -617,7 +663,15 @@ final class TriggerHandler
                 ['Alasan', $errMsg],
             ]));
         } catch (Throwable $e) {
+            if ($execStart !== null && $executionMs === null) {
+                $executionMs = (hrtime(true) - $execStart) / 1_000_000;
+            }
             Repository::rollBack();
+            if ($txStart !== null && $transactionMs === null) {
+                $transactionMs = (hrtime(true) - $txStart) / 1_000_000;
+            }
+            $logPerf('gagal');
+
             Logger::error($e->getMessage(), ['aksi' => 'trigger', 'trigger' => $triggerName]);
             StateStore::clear($userId);
             Telegram::send($chatId, self::buildCard("❌ Trigger $triggerName gagal dijalankan.", [

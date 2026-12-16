@@ -4,6 +4,7 @@ declare(strict_types=1);
 final class Router
 {
     private static string $currentUserName = '';
+    private static int $currentUpdateId = 0;
 
     public static function handle(array $update): void
     {
@@ -73,6 +74,7 @@ final class Router
         }
 
         self::$currentUserName = $nama;
+        self::$currentUpdateId = $updateId;
 
         // 1. Teks berupa perintah: hapus state lama, mulai alur baru.
         if (!$isCallback && $text !== null && str_starts_with($text, '/')) {
@@ -133,6 +135,11 @@ final class Router
     public static function userName(): string
     {
         return self::$currentUserName;
+    }
+
+    public static function updateId(): int
+    {
+        return self::$currentUpdateId;
     }
 
     public static function newSid(): string
